@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hcdsim-phylo"
+version = "0.1.0"
+description = "Cell-level CNA phylogenetic simulation extension for HCDSIM"
+readme = "README.md"
+requires-python = ">=3.10"
+
+dependencies = [
+    "HCDSIM==2.0.5"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+    "build"
+]
+
+[project.scripts]
+hcdsim-phylo = "hcdsim_phylo.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
