@@ -1,6 +1,6 @@
 # HCDSIM-Phylo
 
-HCDSIM-Phylo is an extension of HCDSIM for
+HCDSIM-Phylo is a standalone Python package based on HCDSIM for
 cell-level CNA phylogenetic simulation.
 
 ## Project Status
@@ -9,10 +9,17 @@ Under development.
 
 ## Installation
 
-From the root directory of the HCDSIM repository:
+Install HCDSIM-Phylo from `extensions/hcdsim-phylo` with Python 3.10 or later.
 
 ```powershell
-python -m pip install -e . -e "./extensions/hcdsim-phylo[dev]"
+python -m pip install .
+```
+
+For an editable development installation with the test and build tools, run
+this from the same directory.
+
+```powershell
+python -m pip install -e ".[dev]"
 ```
 
 ## Usage

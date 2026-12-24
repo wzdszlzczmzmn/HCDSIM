@@ -24,6 +24,7 @@ htmlcov/
 .vscode/
 
 # Simulation outputs
+/output/
 outputs/
 results/
 
