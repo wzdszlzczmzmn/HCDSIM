@@ -1,6 +1,7 @@
 from .base import BaseConfig
 from .cell_tree import CellTreeConfig
 from .clone_tree import CloneTreeConfig
+from .cna_event import CNAEventConfig
 from .cna_state import CNAStateConfig
 from .genome import GenomeConfig
 from .output import OutputConfig
@@ -12,6 +13,7 @@ from .simulation import (
 
 __all__ = [
     "BaseConfig",
+    "CNAEventConfig",
     "CNAStateConfig",
     "CellTreeConfig",
     "CellTreeSimulationConfig",
