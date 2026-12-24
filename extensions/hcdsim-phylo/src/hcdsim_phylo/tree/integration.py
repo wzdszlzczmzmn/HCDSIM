@@ -16,7 +16,7 @@ class _LocalStreams:
     bit_generator: str
 
 
-def _validate_local_node(node: TreeNode, max_children: int) -> None:
+def _validate_local_node(node: TreeNode, max_children: int | None = None) -> None:
     if node.cell_no != 0:
         raise ValueError(f"Local node {node.name!r} must have cell_no=0")
     start, end = node.interval
@@ -28,8 +28,9 @@ def _validate_local_node(node: TreeNode, max_children: int) -> None:
         raise ValueError(f"Local node {node.name!r} must have role {expected_role!r}")
     if not degree:
         return
-    if not 2 <= degree <= max_children:
-        raise ValueError(f"Local node {node.name!r} must have 2 to {max_children} children")
+    if degree < 2 or (max_children is not None and degree > max_children):
+        bounds = "at least 2" if max_children is None else f"2 to {max_children}"
+        raise ValueError(f"Local node {node.name!r} must have {bounds} children")
     boundary = start
     for child in node.children:
         if child.interval[0] != boundary:

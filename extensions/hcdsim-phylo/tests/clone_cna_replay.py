@@ -17,6 +17,24 @@ def _read_csv(path):
         return list(csv.reader(handle))
 
 
+def _decode_change(haplotype, kind, region, length, change, starts, ends, max_cn):
+    chrom, coordinates = region.rsplit(":", 1)
+    start, end = map(int, coordinates.split("-"))
+    first, stop = starts[chrom, start], ends[chrom, end]
+    assert first < stop and end - start + 1 == int(length) and kind
+    side = {"maternal": 0, "paternal": 1}[haplotype]
+    before, after = map(int, change.split("->"))
+    assert 0 <= before <= max_cn and 0 <= after <= max_cn and after != before
+    return first, stop, side, before, after
+
+
+def _apply_change(cn, decoded, name):
+    first, stop, side, before, after = decoded
+    target = cn[first:stop, side]
+    assert np.all(target == before), (name, first, stop, side, before)
+    target[:] = after
+
+
 def replay_run(directory: Path, max_cn: int | None = None) -> dict[str, int]:
     """Return clone, bin and change-row counts after deterministic edge replay."""
     if max_cn is None:
@@ -56,22 +74,13 @@ def replay_run(directory: Path, max_cn: int | None = None) -> dict[str, int]:
     for parent_name, child, haplotype, kind, region, length, change in changes:
         assert parent.get(child) == parent_name and order[child] >= last_child
         last_child = order[child]
-        chrom, coordinates = region.rsplit(":", 1)
-        start, end = map(int, coordinates.split("-"))
-        first, stop = starts[chrom, start], ends[chrom, end]
-        assert first < stop and end - start + 1 == int(length) and kind
-        side = {"maternal": 0, "paternal": 1}[haplotype]
-        before, after = map(int, change.split("->"))
-        assert 0 <= before <= max_cn and 0 <= after <= max_cn and after != before
-        edges[child].append((first, stop, side, before, after))
+        edges[child].append(_decode_change(haplotype, kind, region, length, change, starts, ends, max_cn))
 
     expected = {root.name: normal}
     for name in names[1:]:
         cn = expected[parent[name]].copy()
-        for first, stop, side, before, after in edges[name]:
-            target = cn[first:stop, side]
-            assert np.all(target == before), (name, first, stop, side, before)
-            target[:] = after
+        for decoded in edges[name]:
+            _apply_change(cn, decoded, name)
         assert np.all(cn.sum(axis=1, dtype=np.int64) <= max_cn), name
         expected[name] = cn
 

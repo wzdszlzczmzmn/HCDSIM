@@ -279,12 +279,13 @@ valid result.
 from hcdsim_phylo.config import CloneCNASimulationConfig, CloneTreeConfig, GenomeConfig, OutputConfig
 from hcdsim_phylo.simulation import simulate_clone_cna
 
-result = simulate_clone_cna(CloneCNASimulationConfig(
+config = CloneCNASimulationConfig(
     output=OutputConfig(outdir="output/clone_cna_api"),
     clone_tree=CloneTreeConfig(clone_no=6, cell_no=60),
     genome=GenomeConfig(ref_genome="input/hg38.fa"),
     random_seed=42,
-))
+)
+result = simulate_clone_cna(config)
 root_state = result.clone_states[result.clone_tree.id]
 ```
 
@@ -304,3 +305,37 @@ Coordinates are 1-based and inclusive. The in-memory result exposes
 independent states by clone node ID, including each edge's changes and
 the clone's reservation labels. `metadata.json` records the tree source,
 effective seed, random-stream keys, WGD state, and mirror statistics.
+
+## Cell-level CNA evolution in memory
+
+Use `simulate_cell_cna_states()` with a full tree and the clone CNA states
+prepared from the same clone skeleton and genome layout. The function
+returns independent states for every local ancestor and observed cell,
+keyed by node ID. Its edge changes identify the actual parent and child.
+The clone states remain available through the original clone result.
+
+```python
+import numpy as np
+
+from hcdsim_phylo.cell_evolution import simulate_cell_cna_states
+from hcdsim_phylo.config import CellCNAEventConfig, CellTreeConfig
+from hcdsim_phylo.tree import integrate_cell_trees
+
+# config and result are from the clone CNA API example above.
+full_tree = integrate_cell_trees(
+    result.clone_tree, CellTreeConfig(),
+    np.random.SeedSequence(config.random_seed, spawn_key=(2,)),
+)
+cell_states = simulate_cell_cna_states(
+    full_tree, result.clone_states, result.genome.layout,
+    result.genome.reference_heterozygous, CellCNAEventConfig(), config.cna_state,
+    np.random.default_rng(np.random.SeedSequence(config.random_seed, spawn_key=(5,))),
+)
+```
+
+Use the same effective seed as the clone run. If the clone run omitted
+the seed, take its value from `metadata.json`. The cell event configuration
+sets the base candidate probability, deletion probability, geometric copy
+parameter, and Poisson mixture weights and means. Tumor lineage edges
+inherit their direct parent's CN and reservation history. Attachment edges
+and the normal lineage pass their state through by copying it.
