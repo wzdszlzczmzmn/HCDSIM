@@ -41,6 +41,10 @@ class OutputPaths:
         return self.tree_dir / "observed_cells.csv"
 
     @property
+    def full_tree_pdf(self) -> Path:
+        return self.tree_dir / "full_tree.pdf"
+
+    @property
     def metadata_file(self) -> Path:
         return self.root / "metadata.json"
 

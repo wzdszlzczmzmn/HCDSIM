@@ -153,6 +153,19 @@ hcdsim-phylo cell-tree --outdir output/phase03_3 --clone-no 6 --cell-no 1000 --c
 options as `clone-tree`. Use `--cell-tree-alpha`, `--cell-tree-beta` and
 `--cell-max-node-children` for local trees. An external Newick file supplies
 the clone skeleton while the local settings apply to every clone.
+Use `--render-full-tree-pdf` to write `tree/full_tree.pdf`. The PDF is off by
+default. The rectangular tree uses clone colors, node shapes for the three
+roles, and dashed lines for structural attachments. Horizontal steps show
+topology only. The clone color key may continue on later pages.
+
+```powershell
+hcdsim-phylo cell-tree --outdir output/phase03_4 --clone-no 4 --cell-no 10 --random-seed 42 --render-full-tree-pdf --full-tree-label-mode all
+```
+
+`--full-tree-label-mode` accepts `clone` (default, clone founder names),
+`all` (all node names), and `none` (keys only). It applies when PDF rendering
+is enabled. Use `all` for small trees. Large plots keep every node and edge,
+so marks can overlap even in a zoomed view.
 
 ```python
 from hcdsim_phylo.config import (
@@ -167,6 +180,19 @@ result = simulate_cell_tree(CellTreeSimulationConfig(
     random_seed=42,
 ))
 clone_root, full_root = result.clone_tree, result.full_tree
+```
+
+In Python, set `render_full_tree_pdf=True` and optionally
+`full_tree_label_mode="all"` or `"none"` in `CellTreeSimulationConfig`.
+To plot a previously integrated tree directly, pass it to the standalone
+renderer with a new output path.
+
+```python
+from pathlib import Path
+
+from hcdsim_phylo.tree.full_tree_visualization import draw_full_tree_to_pdf
+
+draw_full_tree_to_pdf(full_root, Path("full_tree_review.pdf"), label_mode="clone")
 ```
 
 The two returned trees have independent nodes and child lists. The full tree

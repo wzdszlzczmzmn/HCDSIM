@@ -3,6 +3,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import CellTreeSimulationConfig, SimulationConfig
+from .config.simulation import DEFAULT_FULL_TREE_LABEL_MODE, FULL_TREE_LABEL_MODES
 
 
 def _parse_clone_proportion(item: str) -> tuple[str, float]:
@@ -80,6 +81,14 @@ def main() -> None:
     cell_tree.add_argument("--cell-tree-alpha", type=float, help="Local Beta splitting shape parameter alpha")
     cell_tree.add_argument("--cell-tree-beta", type=float, help="Local Beta splitting shape parameter beta")
     cell_tree.add_argument("--cell-max-node-children", type=int, help="Maximum children in each local cell tree")
+    cell_tree.add_argument(
+        "--render-full-tree-pdf", action="store_true", help="Render the optional full tree PDF (off by default)",
+    )
+
+    cell_tree.add_argument(
+        "--full-tree-label-mode", choices=FULL_TREE_LABEL_MODES,
+        help=f"Node labels for the optional full tree PDF (default: {DEFAULT_FULL_TREE_LABEL_MODE})",
+    )
 
     arguments = vars(parser.parse_args())
     command = arguments.pop("command")
@@ -90,8 +99,9 @@ def main() -> None:
     settings = {}
     if "outdir" in arguments:
         settings["output"] = {"outdir": arguments.pop("outdir")}
-    if "random_seed" in arguments:
-        settings["random_seed"] = arguments.pop("random_seed")
+    for field in ("random_seed", "render_full_tree_pdf", "full_tree_label_mode"):
+        if field in arguments:
+            settings[field] = arguments.pop(field)
     if command == "cell-tree":
         local_options = ("cell_tree_alpha", "cell_tree_beta", "cell_max_node_children")
         settings["cell_tree"] = {name[5:]: arguments.pop(name) for name in local_options if name in arguments}

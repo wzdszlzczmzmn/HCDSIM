@@ -1,9 +1,15 @@
+from typing import Literal, get_args
+
 from pydantic import Field
 
 from .base import BaseConfig
 from .cell_tree import CellTreeConfig
 from .clone_tree import CloneTreeConfig
 from .output import OutputConfig
+
+FullTreeLabelMode = Literal["all", "clone", "none"]
+FULL_TREE_LABEL_MODES = get_args(FullTreeLabelMode)
+DEFAULT_FULL_TREE_LABEL_MODE: FullTreeLabelMode = "clone"
 
 
 class SimulationConfig(BaseConfig):
@@ -21,3 +27,5 @@ class CellTreeSimulationConfig(BaseConfig):
     clone_tree: CloneTreeConfig = Field(default_factory=CloneTreeConfig)
     cell_tree: CellTreeConfig = Field(default_factory=CellTreeConfig)
     random_seed: int | None = Field(default=None, strict=True, ge=0)
+    render_full_tree_pdf: bool = Field(default=False, strict=True)
+    full_tree_label_mode: FullTreeLabelMode = Field(default=DEFAULT_FULL_TREE_LABEL_MODE)

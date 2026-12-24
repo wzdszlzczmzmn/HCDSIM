@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
+from hcdsim_phylo import simulation
 from hcdsim_phylo.config import CellTreeSimulationConfig, SimulationConfig
 from hcdsim_phylo.simulation import (
     CellTreeSimulationResult,
@@ -47,12 +48,15 @@ def _cli(tmp_path, *args):
     )
 
 
-def _check_full_outputs(outdir, result, cell_no):
+def _check_full_outputs(outdir, result, cell_no, *, pdf=False):
     files = {file.relative_to(outdir).as_posix() for file in outdir.rglob("*") if file.is_file()}
     expected = {"config.json", "metadata.json", "logs/simulation.log", "tree/clone_tree.pdf", *LEGACY, *NEW}
+    if pdf:
+        expected.add("tree/full_tree.pdf")
     assert files == expected
-    pdf = (outdir / "tree/clone_tree.pdf").read_bytes()
-    assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF")
+    for pdf_name in ("tree/clone_tree.pdf", "tree/full_tree.pdf") if pdf else ("tree/clone_tree.pdf",):
+        content = (outdir / pdf_name).read_bytes()
+        assert content.startswith(b"%PDF-") and content.rstrip().endswith(b"%%EOF")
     full_newick = (outdir / NEW[0]).read_text(encoding="utf-8")
     assert full_newick == tree_to_newick(result.full_tree) + "\n"
     restored = load_tree_from_newick(full_newick)
@@ -89,6 +93,7 @@ def _check_full_outputs(outdir, result, cell_no):
     assert metadata["full_tree_node_no"] == len(full_nodes)
     assert metadata["full_tree_depth"] == max(n.depth for n in full_nodes)
     assert metadata["cell_ancestor_node_no"] == len(full_nodes) - cell_no - len(clone_nodes)
+    assert metadata["full_tree_pdf_written"] is pdf
     assert metadata["tree_integration_strategy"] == "attach_local_trees_v1"
     assert metadata["local_tree_bit_generator"] == type(np.random.default_rng(0).bit_generator).__name__
     assert metadata["local_tree_seed_spawn_key"] == [2]
@@ -111,15 +116,20 @@ def _assert_paired_output(first, second):
 def test_full_config_defaults_are_independent_of_clone_config(tmp_path):
     config = _config(tmp_path)
     assert config.cell_tree.tree_beta == config.clone_tree.tree_beta == 10
+    assert config.render_full_tree_pdf is False
+    assert config.full_tree_label_mode == "clone"
     config.cell_tree.tree_beta = 3
     assert config.clone_tree.tree_beta == _config(tmp_path).cell_tree.tree_beta == 10
     assert set(SimulationConfig().model_dump()) == {"output", "clone_tree", "random_seed"}
     with pytest.raises(ValidationError, match="Extra inputs"):
         SimulationConfig(cell_tree={})
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        SimulationConfig(full_tree_label_mode="all")
 
 
 @pytest.mark.parametrize("fields", [
-    {"random_seed": True}, {"unknown": 1},
+    {"render_full_tree_pdf": "true"}, {"random_seed": True}, {"unknown": 1},
+    {"full_tree_label_mode": "observed"}, {"full_tree_label_mode": True},
 ])
 def test_full_config_rejects_invalid_fields(tmp_path, fields):
     with pytest.raises(ValidationError):
@@ -154,7 +164,7 @@ def test_random_api_cli_and_clone_only_run_agree(tmp_path):
     )
 
 
-def test_external_special_names_collisions_and_singletons(tmp_path):
+def test_external_special_names_collisions_singletons_and_pdf(tmp_path):
     path = tmp_path / "input.newick"
     special = "é: clone, O'Brien=1"
     source = "(normal_cell1:2,normal_cell2,normal_ancestor1:0,'é: clone, O''Brien=1':.25)normal:4;".encode()
@@ -165,8 +175,9 @@ def test_external_special_names_collisions_and_singletons(tmp_path):
     result = simulate_cell_tree(_config(
         api, clone_tree={"tree_newick": path, "cell_no": 8, "clone_proportions": proportions},
         cell_tree={"tree_alpha": 2, "tree_beta": 3, "max_node_children": 2},
+        render_full_tree_pdf=True,
     ))
-    metadata = _check_full_outputs(api, result, 8)
+    metadata = _check_full_outputs(api, result, 8, pdf=True)
     assert metadata["source_tree_sha256"] == hashlib.sha256(source).hexdigest()
     assert metadata["actual_clone_no"] == 5 and metadata["tree_selection_strategy"] is None
     assert result.full_tree.children[-1].name == "normal_ancestor2"
@@ -178,7 +189,7 @@ def test_external_special_names_collisions_and_singletons(tmp_path):
     process = _cli(
         tmp_path, "cell-tree", "--outdir", str(cli), "--tree-newick", str(path), "--cell-no", "8",
         "--random-seed", "42", "--cell-tree-alpha", "2", "--cell-tree-beta", "3",
-        "--cell-max-node-children", "2", *proportion_args,
+        "--cell-max-node-children", "2", "--render-full-tree-pdf", *proportion_args,
     )
     assert process.returncode == 0, process.stderr
     _assert_paired_output(api, cli)
@@ -210,7 +221,7 @@ def test_full_static_validation_and_nonempty_directory(tmp_path):
     assert [file.name for file in path.iterdir()] == ["keep.txt"]
 
 
-@pytest.mark.parametrize("failure", ["local", "external", "zero"])
+@pytest.mark.parametrize("failure", ["local", "PDF", "external", "zero"])
 def test_failure_logs_and_never_writes_success_metadata(tmp_path, monkeypatch, failure):
     root_logger = logging.getLogger("hcdsim_phylo")
     initial = (root_logger.handlers[:], root_logger.level, root_logger.propagate)
@@ -225,6 +236,17 @@ def test_failure_logs_and_never_writes_success_metadata(tmp_path, monkeypatch, f
 
         monkeypatch.setattr(integration, "generate_cell_tree", broken_local)
         message = "normal.*invalid local sample"
+    elif failure == "PDF":
+        def failed_pdf(tree, path, *, label_mode):
+            assert not (outdir / "metadata.json").exists()
+            assert path.name == "full_tree.pdf"
+            assert label_mode == "clone"
+            assert all((outdir / file).exists() for file in (*LEGACY, *NEW, "tree/clone_tree.pdf"))
+            raise OSError("full PDF failed")
+
+        fields["render_full_tree_pdf"] = True
+        monkeypatch.setattr(simulation, "draw_full_tree_to_pdf", failed_pdf)
+        error, message = OSError, "full PDF failed"
     elif failure == "external":
         path = tmp_path / "bad.newick"
         path.write_text("(a,b)wrong;", encoding="utf-8")
@@ -238,7 +260,8 @@ def test_failure_logs_and_never_writes_success_metadata(tmp_path, monkeypatch, f
         simulate_cell_tree(_config(outdir, **fields))
     assert not (outdir / "metadata.json").exists()
     assert (outdir / "config.json").exists()
-    assert not list((outdir / "tree").iterdir())
+    if failure != "PDF":
+        assert not list((outdir / "tree").iterdir())
     log = outdir / "logs/simulation.log"
     assert "Cell tree simulation failed" in log.read_text(encoding="utf-8")
     assert "simulation complete" not in log.read_text(encoding="utf-8")
@@ -250,6 +273,8 @@ def test_failure_logs_and_never_writes_success_metadata(tmp_path, monkeypatch, f
     ("arguments", "message"),
     [
         (["clone-tree", "--cell-max-node-children", "2"], "unrecognized arguments"),
+        (["clone-tree", "--full-tree-label-mode", "all"], "unrecognized arguments"),
+        (["cell-tree", "--full-tree-label-mode", "observed"], "invalid choice"),
         (["cell-tree", "--clone-proportion", "normal=.5", "--clone-proportion", "normal=.5"], "duplicate"),
         (["cell-tree", "--cell-max-node-children", "1"], "max_node_children"),
     ],
@@ -263,5 +288,38 @@ def test_cli_validation(tmp_path, arguments, message):
 def test_full_cli_help_and_version(tmp_path):
     assert "cell-tree" in _cli(tmp_path, "--help").stdout
     detail = _cli(tmp_path, "cell-tree", "--help")
-    assert detail.returncode == 0 and "--cell-tree-alpha" in detail.stdout
+    assert detail.returncode == 0 and "--render-full-tree-pdf" in detail.stdout
+    assert "--full-tree-label-mode {all,clone,none}" in detail.stdout
     assert _cli(tmp_path, "--version").returncode == 0
+
+
+@pytest.mark.parametrize(("label_mode", "enabled"), [("all", True), ("none", True), ("all", False)])
+def test_full_label_mode_api_and_cli_agree(tmp_path, monkeypatch, label_mode, enabled):
+    baseline, api, cli = (tmp_path / name for name in ("baseline", "api", "cli"))
+    fields = {"clone_tree": {"clone_no": 3, "cell_no": 10}}
+    simulate_cell_tree(_config(baseline, **fields))
+    original = simulation.draw_full_tree_to_pdf
+    calls = []
+
+    def capture_mode(tree, path, *, label_mode):
+        calls.append(label_mode)
+        original(tree, path, label_mode=label_mode)
+
+    monkeypatch.setattr(simulation, "draw_full_tree_to_pdf", capture_mode)
+    result = simulate_cell_tree(_config(
+        api, **fields, render_full_tree_pdf=enabled, full_tree_label_mode=label_mode,
+    ))
+    assert calls == ([label_mode] if enabled else [])
+    assert _json(api, "config.json")["full_tree_label_mode"] == label_mode
+    _check_full_outputs(api, result, 10, pdf=enabled)
+
+    flags = ["--render-full-tree-pdf"] if enabled else []
+    process = _cli(
+        tmp_path, "cell-tree", "--outdir", str(cli), "--clone-no", "3", "--cell-no", "10",
+        "--random-seed", "42", "--full-tree-label-mode", label_mode, *flags,
+    )
+    assert process.returncode == 0, process.stderr
+    assert (cli / "tree/full_tree.pdf").exists() is enabled
+    _assert_paired_output(api, cli)
+    assert all((baseline / file).read_bytes() == (api / file).read_bytes() for file in (*LEGACY, *NEW))
+    assert dict(_json(baseline), full_tree_pdf_written=enabled) == _json(api)

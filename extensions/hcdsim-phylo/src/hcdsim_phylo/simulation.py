@@ -12,6 +12,7 @@ from numpy.random import Generator, SeedSequence
 
 from . import __version__
 from .config import CellTreeSimulationConfig, CloneTreeConfig, SimulationConfig
+from .config.simulation import FullTreeLabelMode
 from .log_config import cleanup_logging, configure_logging
 from .paths import OutputPaths, initialize_output, save_config
 from .tree.clone_tree import (
@@ -21,6 +22,7 @@ from .tree.clone_tree import (
     iter_nodes,
     validate_tree,
 )
+from .tree.full_tree_visualization import draw_full_tree_to_pdf
 from .tree.integration import _integrate_cell_trees
 from .tree.io import (
     load_tree_from_newick,
@@ -174,13 +176,19 @@ def _write_clone_outputs(root: TreeNode, paths: OutputPaths) -> None:
     draw_tree_to_pdf(root, paths.clone_tree_pdf)
 
 
-def _write_full_outputs(root: TreeNode, paths: OutputPaths) -> None:
+def _write_full_outputs(
+    root: TreeNode, paths: OutputPaths, render_pdf: bool, label_mode: FullTreeLabelMode,
+) -> None:
     logger.info("Writing full cell tree to %s", paths.full_tree_file)
     with paths.full_tree_file.open("x", encoding="utf-8") as handle:
         handle.write(tree_to_newick(root) + "\n")
     logger.info("Writing full tree nodes to %s and observed cells to %s",
                 paths.full_tree_nodes_file, paths.observed_cells_file)
     write_full_tree_tables(root, paths.full_tree_nodes_file, paths.observed_cells_file)
+    logger.info("Full tree PDF requested: %s", render_pdf)
+    if render_pdf:
+        logger.info("Drawing full tree PDF to %s", paths.full_tree_pdf)
+        draw_full_tree_to_pdf(root, paths.full_tree_pdf, label_mode=label_mode)
 
 
 def _run_tree_simulation(
@@ -227,7 +235,9 @@ def _run_tree_simulation(
 
         _write_clone_outputs(clone_root, paths)
         if full_root is not None:
-            _write_full_outputs(full_root, paths)
+            assert isinstance(config, CellTreeSimulationConfig)
+            _write_full_outputs(full_root, paths, config.render_full_tree_pdf, config.full_tree_label_mode)
+            metadata["full_tree_pdf_written"] = config.render_full_tree_pdf
 
         logger.info("Writing run metadata to %s", paths.metadata_file)
         with paths.metadata_file.open("x", encoding="utf-8") as handle:
