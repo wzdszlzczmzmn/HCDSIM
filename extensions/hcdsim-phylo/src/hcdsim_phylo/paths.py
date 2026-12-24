@@ -3,7 +3,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import SimulationConfig
+from .config import CellTreeSimulationConfig, SimulationConfig
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,18 @@ class OutputPaths:
     @property
     def clone_tree_pdf(self) -> Path:
         return self.tree_dir / "clone_tree.pdf"
+
+    @property
+    def full_tree_file(self) -> Path:
+        return self.tree_dir / "full_tree.newick"
+
+    @property
+    def full_tree_nodes_file(self) -> Path:
+        return self.tree_dir / "full_tree_nodes.csv"
+
+    @property
+    def observed_cells_file(self) -> Path:
+        return self.tree_dir / "observed_cells.csv"
 
     @property
     def metadata_file(self) -> Path:
@@ -57,7 +69,7 @@ def initialize_output(outdir: Path) -> OutputPaths:
     )
 
 
-def save_config(config: SimulationConfig, path: Path) -> None:
+def save_config(config: SimulationConfig | CellTreeSimulationConfig, path: Path) -> None:
     """Write a complete UTF-8 JSON snapshot to a new file."""
     snapshot = config.model_dump(mode="json")
     snapshot["output"]["outdir"] = str(config.output.outdir.resolve())

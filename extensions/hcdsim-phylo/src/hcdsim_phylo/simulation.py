@@ -1,28 +1,32 @@
-"""Run clone tree simulations."""
+"""Run clone tree and full cell tree simulations."""
 
 import hashlib
 import json
 import logging
 import platform
 import secrets
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.random import Generator, SeedSequence
 
 from . import __version__
-from .config import CloneTreeConfig, SimulationConfig
+from .config import CellTreeSimulationConfig, CloneTreeConfig, SimulationConfig
 from .log_config import cleanup_logging, configure_logging
 from .paths import OutputPaths, initialize_output, save_config
 from .tree.clone_tree import (
     TreeNode,
     _assign_cells,
     _generate_tree_beta,
+    iter_nodes,
     validate_tree,
 )
+from .tree.integration import _integrate_cell_trees
 from .tree.io import (
     load_tree_from_newick,
     tree_to_newick,
     write_clone_nodes,
+    write_full_tree_tables,
 )
 from .tree.visualization import draw_tree_to_pdf
 
@@ -30,6 +34,14 @@ logger = logging.getLogger(__name__)
 _TREE_SELECTION_STRATEGY = "non_destructive_balance_v1"
 _BRANCH_LENGTH_STRATEGY = "topology_only"
 _CELL_ALLOCATION_STRATEGY = "largest_remainder_v1"
+
+
+@dataclass
+class CellTreeSimulationResult:
+    """Independent clone and full trees produced by one simulation."""
+
+    clone_tree: TreeNode
+    full_tree: TreeNode
 
 
 def _prepare_clone_tree(
@@ -162,28 +174,83 @@ def _write_clone_outputs(root: TreeNode, paths: OutputPaths) -> None:
     draw_tree_to_pdf(root, paths.clone_tree_pdf)
 
 
-def simulate_clone_tree(config: SimulationConfig) -> TreeNode:
-    """Generate or load a clone tree, allocate cells and save a single run."""
-    config = SimulationConfig.model_validate(config.model_dump(mode="python", warnings=False))
+def _write_full_outputs(root: TreeNode, paths: OutputPaths) -> None:
+    logger.info("Writing full cell tree to %s", paths.full_tree_file)
+    with paths.full_tree_file.open("x", encoding="utf-8") as handle:
+        handle.write(tree_to_newick(root) + "\n")
+    logger.info("Writing full tree nodes to %s and observed cells to %s",
+                paths.full_tree_nodes_file, paths.observed_cells_file)
+    write_full_tree_tables(root, paths.full_tree_nodes_file, paths.observed_cells_file)
+
+
+def _run_tree_simulation(
+    config: SimulationConfig | CellTreeSimulationConfig,
+) -> tuple[TreeNode, TreeNode | None]:
     paths = initialize_output(config.output.outdir)
+    mode = "Cell" if isinstance(config, CellTreeSimulationConfig) else "Clone"
     configure_logging(paths.log_file)
     try:
         logger.info("Saving input configuration to %s", paths.config_file)
         save_config(config, paths.config_file)
         effective_seed = config.random_seed if config.random_seed is not None else secrets.randbits(128)
-        topology_seed, = SeedSequence(effective_seed).spawn(1)
+        seed_sequence = SeedSequence(effective_seed)
+        if isinstance(config, CellTreeSimulationConfig):
+            topology_seed, _, local_seed = seed_sequence.spawn(3)
+        else:
+            topology_seed, = seed_sequence.spawn(1)
         clone_root, metadata = _prepare_clone_tree(
             config.clone_tree, np.random.default_rng(topology_seed), config.random_seed, effective_seed,
         )
 
+        full_root = None
+        if isinstance(config, CellTreeSimulationConfig):
+            logger.info("Integrating local cell trees for %d clones", metadata["actual_clone_no"])
+            full_root, streams = _integrate_cell_trees(clone_root, config.cell_tree, local_seed)
+            nodes = list(iter_nodes(full_root))
+            full_depth = max(node.depth for node in nodes)
+            observed_count = sum(node.node_type == "observed_cell" for node in nodes)
+            metadata.update(
+                tree_integration_strategy="attach_local_trees_v1",
+                full_tree_node_no=len(nodes),
+                full_tree_depth=full_depth,
+                cell_ancestor_node_no=sum(node.node_type == "cell_ancestor" for node in nodes),
+                observed_cell_no=observed_count,
+                local_tree_seed_spawn_key=list(local_seed.spawn_key),
+                local_tree_seed_mapping=[
+                    {"clone_id": clone_id, "spawn_key": list(key)}
+                    for clone_id, key in streams.spawn_keys.items()
+                ],
+                local_tree_bit_generator=streams.bit_generator,
+            )
+            logger.info("Full cell tree has %d nodes, depth %d and %d observed cells",
+                        len(nodes), full_depth, observed_count)
+
         _write_clone_outputs(clone_root, paths)
+        if full_root is not None:
+            _write_full_outputs(full_root, paths)
+
         logger.info("Writing run metadata to %s", paths.metadata_file)
         with paths.metadata_file.open("x", encoding="utf-8") as handle:
             handle.write(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
-        logger.info("Clone tree simulation complete")
-        return clone_root
+        logger.info("%s tree simulation complete", mode)
+        return clone_root, full_root
     except Exception:
-        logger.exception("Clone tree simulation failed")
+        logger.exception("%s tree simulation failed", mode)
         raise
     finally:
         cleanup_logging()
+
+
+def simulate_clone_tree(config: SimulationConfig) -> TreeNode:
+    """Generate or load a clone tree, allocate cells and save a single run."""
+    config = SimulationConfig.model_validate(config.model_dump(mode="python", warnings=False))
+    root, _ = _run_tree_simulation(config)
+    return root
+
+
+def simulate_cell_tree(config: CellTreeSimulationConfig) -> CellTreeSimulationResult:
+    """Allocate cells, integrate local trees and save both tree artifacts."""
+    config = CellTreeSimulationConfig.model_validate(config.model_dump(mode="python", warnings=False))
+    clone_root, full_root = _run_tree_simulation(config)
+    assert full_root is not None
+    return CellTreeSimulationResult(clone_tree=clone_root, full_tree=full_root)

@@ -2,7 +2,7 @@ import argparse
 from pathlib import Path
 
 from . import __version__
-from .config import SimulationConfig
+from .config import CellTreeSimulationConfig, SimulationConfig
 
 
 def _parse_clone_proportion(item: str) -> tuple[str, float]:
@@ -65,33 +65,61 @@ def main() -> None:
         ),
         argument_default=argparse.SUPPRESS,
     )
+    cell_tree = commands.add_parser(
+        "cell-tree",
+        help="Simulate a full cell tree from a random or external clone tree",
+        description=(
+            "Allocate cells and attach one local cell tree per clone. "
+            "An external Newick tree replaces only the clone topology. "
+            "Use a new or empty output directory."
+        ),
+        argument_default=argparse.SUPPRESS,
+    )
     _add_clone_options(clone_tree)
+    _add_clone_options(cell_tree)
+    cell_tree.add_argument("--cell-tree-alpha", type=float, help="Local Beta splitting shape parameter alpha")
+    cell_tree.add_argument("--cell-tree-beta", type=float, help="Local Beta splitting shape parameter beta")
+    cell_tree.add_argument("--cell-max-node-children", type=int, help="Maximum children in each local cell tree")
 
     arguments = vars(parser.parse_args())
     command = arguments.pop("command")
     if command is None:
         return
 
+    run_parser = cell_tree if command == "cell-tree" else clone_tree
     settings = {}
     if "outdir" in arguments:
         settings["output"] = {"outdir": arguments.pop("outdir")}
     if "random_seed" in arguments:
         settings["random_seed"] = arguments.pop("random_seed")
+    if command == "cell-tree":
+        local_options = ("cell_tree_alpha", "cell_tree_beta", "cell_max_node_children")
+        settings["cell_tree"] = {name[5:]: arguments.pop(name) for name in local_options if name in arguments}
     if "clone_proportions" in arguments:
         proportions = {}
         for name, value in arguments["clone_proportions"]:
             if name in proportions:
-                clone_tree.error(f"duplicate --clone-proportion for {name!r}")
+                run_parser.error(f"duplicate --clone-proportion for {name!r}")
             proportions[name] = value
         arguments["clone_proportions"] = proportions
     settings["clone_tree"] = arguments
     try:
-        config = SimulationConfig.model_validate(settings)
-        from .simulation import simulate_clone_tree
+        if command == "cell-tree":
+            config = CellTreeSimulationConfig.model_validate(settings)
+            from .simulation import simulate_cell_tree
 
-        simulate_clone_tree(config)
+            simulate_cell_tree(config)
+        else:
+            clone_config = SimulationConfig.model_validate(settings)
+            from .simulation import simulate_clone_tree
+
+            simulate_clone_tree(clone_config)
     except (OSError, ValueError, ArithmeticError) as exc:
-        clone_tree.error(str(exc))
+        run_parser.error(str(exc))
+    except RuntimeError as exc:
+        if command != "cell-tree":
+            raise
+        run_parser.error(str(exc))
 
 
 if __name__ == "__main__":

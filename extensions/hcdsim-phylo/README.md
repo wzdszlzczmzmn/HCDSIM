@@ -5,9 +5,10 @@ cell-level CNA phylogenetic simulation.
 
 ## Project Status
 
-HCDSIM-Phylo generates clone trees, assigns cell counts and writes
-Newick, CSV, PDF and run metadata. The Python API also generates
-standalone local cell trees.
+The current release generates clone trees, assigns cell counts and writes
+Newick, CSV, PDF and run metadata. The Python API also generates standalone
+local cell trees. The API and CLI can attach these local trees to a clone
+skeleton and save the full topology and observed-cell mapping.
 
 ## Installation
 
@@ -141,3 +142,48 @@ Node names and IDs are local to each tree. Local nodes have `cell_no=0`,
 Local trees model observed cells and their simplified ancestral topology.
 This Python API runs in memory. It creates no simulation files and operates
 independently of the clone-tree CLI.
+
+## Full cell tree simulation
+
+```powershell
+hcdsim-phylo cell-tree --outdir output/phase03_3 --clone-no 6 --cell-no 1000 --cell-max-node-children 2 --random-seed 42
+```
+
+`cell-tree` accepts the same clone, allocation, external Newick and seed
+options as `clone-tree`. Use `--cell-tree-alpha`, `--cell-tree-beta` and
+`--cell-max-node-children` for local trees. An external Newick file supplies
+the clone skeleton while the local settings apply to every clone.
+
+```python
+from hcdsim_phylo.config import (
+    CellTreeConfig, CellTreeSimulationConfig, CloneTreeConfig, OutputConfig,
+)
+from hcdsim_phylo.simulation import simulate_cell_tree
+
+result = simulate_cell_tree(CellTreeSimulationConfig(
+    output=OutputConfig(outdir="output/phase03_3_api"),
+    clone_tree=CloneTreeConfig(clone_no=6, cell_no=1000),
+    cell_tree=CellTreeConfig(max_node_children=2),
+    random_seed=42,
+))
+clone_root, full_root = result.clone_tree, result.full_tree
+```
+
+The two returned trees have independent nodes and child lists. The full tree
+preserves the clone skeleton and attaches one local tree to each clone,
+including normal. Every full-tree leaf is an observed cell. Node names and
+IDs are unique within the full tree, with clone IDs and names preserved.
+Ownership is recorded by `clone_id`. Within a run each clone has its own
+random stream, derived in clone ID order.
+
+The existing clone outputs are written alongside `tree/full_tree.newick`,
+`tree/full_tree_nodes.csv`, and `tree/observed_cells.csv`. The two new tables
+are sorted by global node ID. Use the mapping table to identify observed
+leaves and their clone IDs. The trees represent topology and have no
+numeric branch lengths. The metadata includes the effective seed, the
+local random-stream mapping and the observed and full-tree node counts.
+
+For in-memory integration, import `integrate_cell_trees` from
+`hcdsim_phylo.tree`. Pass an allocated, lengthless clone tree with at least
+two founders rooted at `normal`, a `CellTreeConfig`, and a NumPy
+`SeedSequence` as the parent of the per-clone streams.

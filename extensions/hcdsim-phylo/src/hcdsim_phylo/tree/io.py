@@ -212,3 +212,30 @@ def write_clone_nodes(root: TreeNode, path: Path) -> None:
                 node.cell_no,
                 node.edge_length,
             ))
+
+
+def write_full_tree_tables(root: TreeNode, nodes_path: Path, observed_path: Path) -> None:
+    """Write the validated full tree and its observed-cell mapping in ID order."""
+    nodes = sorted(iter_nodes(root), key=lambda node: node.id)
+    clone_names = {node.id: node.name for node in nodes if node.node_type == "clone_founder"}
+    with (
+        nodes_path.open("x", encoding="utf-8", newline="") as node_file,
+        observed_path.open("x", encoding="utf-8", newline="") as observed_file,
+    ):
+        node_writer = csv.writer(node_file)
+        observed_writer = csv.writer(observed_file)
+        node_writer.writerow((
+            "node_id", "node_name", "parent_id", "node_type", "clone_id", "clone_name",
+            "depth", "cell_no", "interval_start", "interval_end", "edge_length",
+        ))
+        observed_writer.writerow(("cell_id", "cell_name", "clone_id", "clone_name"))
+        for node in nodes:
+            assert node.clone_id is not None
+            clone_name = clone_names[node.clone_id]
+            node_writer.writerow((
+                node.id, node.name, None if node.parent is None else node.parent.id,
+                node.node_type, node.clone_id, clone_name, node.depth, node.cell_no,
+                *node.interval, node.edge_length,
+            ))
+            if node.node_type == "observed_cell":
+                observed_writer.writerow((node.id, node.name, node.clone_id, clone_name))
