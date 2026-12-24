@@ -11,6 +11,10 @@ requires-python = ">=3.10"
 
 dependencies = [
     "pydantic>=2.0,<3.0",
+    "numpy>=1.24.4",
+    "networkx>=3.4.2",
+    "matplotlib>=3.10",
+    "newick==1.11.0",
 ]
 
 [project.optional-dependencies]

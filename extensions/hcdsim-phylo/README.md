@@ -5,7 +5,8 @@ cell-level CNA phylogenetic simulation.
 
 ## Project Status
 
-Under development.
+HCDSIM-Phylo generates clone trees, assigns cell counts and writes
+Newick, CSV, PDF and run metadata.
 
 ## Installation
 
@@ -27,4 +28,83 @@ python -m pip install -e ".[dev]"
 ```powershell
 hcdsim-phylo --help
 hcdsim-phylo --version
+hcdsim-phylo clone-tree --help
+hcdsim-phylo clone-tree --outdir output/phase03_1_uniform --clone-no 6 --cell-no 1000 --random-seed 42
+hcdsim-phylo clone-tree --outdir output/phase03_1_custom --clone-no 4 --cell-no 1000 --clone-proportion normal=0.1 --clone-proportion clone1=0.4 --clone-proportion clone2=0.3 --clone-proportion clone3=0.2 --random-seed 42
+hcdsim-phylo clone-tree --outdir output/phase03_1_external --tree-newick input.newick --cell-no 1000 --clone-proportion normal=0.1 --clone-proportion clone1=0.6 --clone-proportion clone2=0.3 --random-seed 42
 ```
+
+An external tree must be a single UTF-8 Newick tree rooted at `normal`, for
+example `(clone1:0.20,clone2:0)normal:0;`. The input determines
+topology, so random-tree size, depth, branching and balancing options are
+ignored in this mode. The simulator validates all input branch lengths and
+clears them, including any root length. Direct calls to the Newick parser and
+serializer still preserve legal numeric lengths, explicit zero and missing lengths.
+Deeply nested inputs can reach the Newick parser's recursion limit.
+
+```python
+from hcdsim_phylo.config import CloneTreeConfig, OutputConfig, SimulationConfig
+from hcdsim_phylo.simulation import simulate_clone_tree
+
+config = SimulationConfig(
+    output=OutputConfig(outdir="output/phase03_1"),
+    clone_tree=CloneTreeConfig(
+        clone_no=4,
+        cell_no=1000,
+        clone_proportions={"normal": 0.1, "clone1": 0.4, "clone2": 0.3, "clone3": 0.2},
+    ),
+    random_seed=42,
+)
+root = simulate_clone_tree(config)
+```
+
+Each run requires a new or empty output directory. It contains `config.json`,
+`metadata.json`, `logs/simulation.log`, and the three files
+`tree/clone_tree.newick`, `tree/clone_nodes.csv` and `tree/clone_tree.pdf`.
+The simulation writes topology and labels to Newick without numeric branch lengths.
+CSV lists every node, its positive integer cell count and a blank `edge_length`.
+Use standard Newick for input, including when converting legacy HCDSIM trees with
+`:Ncells` values.
+PDF labels depend on the fonts available on the machine. For Chinese labels,
+the plot can fall back to installed fonts such as Microsoft YaHei or Noto Sans CJK SC.
+
+`cell_no` is the total number of observed cells, including those assigned to
+`normal`. The total must be at least the number of nodes. Allocation is uniform
+by default. A custom map must give every node, including internal clones and
+`normal`, a finite positive proportion. The sum must be within an absolute
+tolerance of `1e-9` of 1. Use the actual node names for an external tree, and
+quote any CLI argument containing spaces. The simulator normalizes the proportions
+and assigns integer counts using the largest remainder method. Equal remainders
+are resolved by ascending node ID. If any clone would receive zero cells, the
+run fails. Increase the cell total or adjust the proportions.
+
+Random trees contain exactly `--clone-no` nodes, including `normal`.
+`--max-tree-depth` sets a target that the selected tree can exceed or fall short of.
+The simulator considers up to 20 full candidates. It prefers fewer leaves that
+meet the original HCDSIM pruning criterion, then a smaller depth difference,
+then the earliest candidate. It keeps all nodes and stops early when the count
+of those leaves is zero and the depth difference is within `--tree-depth-sigma`.
+That leaf count describes the original pruning criterion and has limited
+meaning as a measure of overall tree balance.
+
+`--tree-balance-factor 0` disables that evaluation and ranks candidates by
+depth alone.
+`metadata.json` records the selection strategy, number of candidates, selected
+candidate index (starting at 1), pruning candidate count, depth difference and
+criteria outcomes. Selection fields are null for external Newick input. When
+balance evaluation is disabled, its candidate count is zero and its outcome is null.
+Metadata also records the branch length strategy, the allocation strategy, the
+proportion source, normalized target proportions and assigned counts. The config
+snapshot records the supplied proportions or null for the uniform default.
+
+Phase 03.1 removes `tree_mode`, `jitter` and their CLI options. Direct callers use
+`assign_cells_to_all_nodes(root, config)`. Allocation is deterministic for a given
+tree and allocation configuration. Random topology uses the original stream
+number 0, with a different draw sequence after removal of branch length
+sampling. The same seed can therefore generate a different topology than in
+Phase 02.1, even with balance evaluation disabled. Use the effective seed in
+`metadata.json` to replay a run with the same version, input and software environment.
+
+The clone tree algorithms and plot layout are adapted from the HCDSIM source
+at commit `c0925e771d9075837b9521670b132e61d63071aa`. The original copyright
+and permission notice are included in [LICENSE](LICENSE).

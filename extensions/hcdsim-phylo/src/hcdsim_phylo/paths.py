@@ -16,6 +16,22 @@ class OutputPaths:
     config_file: Path
     log_file: Path
 
+    @property
+    def clone_tree_file(self) -> Path:
+        return self.tree_dir / "clone_tree.newick"
+
+    @property
+    def clone_nodes_file(self) -> Path:
+        return self.tree_dir / "clone_nodes.csv"
+
+    @property
+    def clone_tree_pdf(self) -> Path:
+        return self.tree_dir / "clone_tree.pdf"
+
+    @property
+    def metadata_file(self) -> Path:
+        return self.root / "metadata.json"
+
 
 def initialize_output(outdir: Path) -> OutputPaths:
     """Create the output layout in a new or empty directory."""

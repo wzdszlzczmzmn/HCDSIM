@@ -27,6 +27,8 @@ import hcdsim_phylo.cli
 from hcdsim_phylo.config import SimulationConfig
 from hcdsim_phylo.log_config import cleanup_logging, configure_logging
 from hcdsim_phylo.paths import initialize_output, save_config
+from hcdsim_phylo.simulation import simulate_clone_tree
+from hcdsim_phylo.simulation import simulate_clone_tree
 
 assert hcdsim_phylo.__version__
 assert SimulationConfig().output.outdir == Path('output')
