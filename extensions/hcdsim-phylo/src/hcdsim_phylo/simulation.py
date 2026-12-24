@@ -1,20 +1,28 @@
-"""Run clone tree and full cell tree simulations."""
+"""Run tree simulations and standalone genome initialization."""
 
 import hashlib
 import json
 import logging
 import platform
 import secrets
+from contextlib import suppress
 from dataclasses import dataclass
+from time import perf_counter
 
 import numpy as np
 from numpy.random import Generator, SeedSequence
 
 from . import __version__
-from .config import CellTreeSimulationConfig, CloneTreeConfig, SimulationConfig
+from .config import (
+    CellTreeSimulationConfig,
+    CloneTreeConfig,
+    GenomeInitializationConfig,
+    SimulationConfig,
+)
 from .config.simulation import FullTreeLabelMode
+from .genome.initialization import GenomeInitializationResult, initialize_genome_data
 from .log_config import cleanup_logging, configure_logging
-from .paths import OutputPaths, initialize_output, save_config
+from .paths import OutputPaths, initialize_genome_output, initialize_output, save_config
 from .tree.clone_tree import (
     TreeNode,
     _assign_cells,
@@ -44,6 +52,10 @@ class CellTreeSimulationResult:
 
     clone_tree: TreeNode
     full_tree: TreeNode
+
+
+def _effective_seed(requested_seed: int | None) -> int:
+    return requested_seed if requested_seed is not None else secrets.randbits(128)
 
 
 def _prepare_clone_tree(
@@ -200,7 +212,7 @@ def _run_tree_simulation(
     try:
         logger.info("Saving input configuration to %s", paths.config_file)
         save_config(config, paths.config_file)
-        effective_seed = config.random_seed if config.random_seed is not None else secrets.randbits(128)
+        effective_seed = _effective_seed(config.random_seed)
         seed_sequence = SeedSequence(effective_seed)
         if isinstance(config, CellTreeSimulationConfig):
             topology_seed, _, local_seed = seed_sequence.spawn(3)
@@ -264,3 +276,45 @@ def simulate_cell_tree(config: CellTreeSimulationConfig) -> CellTreeSimulationRe
     clone_root, full_root = _run_tree_simulation(config)
     assert full_root is not None
     return CellTreeSimulationResult(clone_tree=clone_root, full_tree=full_root)
+
+
+def initialize_genome(config: GenomeInitializationConfig) -> GenomeInitializationResult:
+    """Build reference haplotypes and the diploid CN state in a standalone run."""
+    config = GenomeInitializationConfig.model_validate(config.model_dump(mode="python", warnings=False))
+    started = perf_counter()
+    paths = initialize_genome_output(config.output.outdir)
+    configure_logging(paths.log_file)
+    try:
+        save_config(config, paths.config_file)
+        effective_seed = _effective_seed(config.random_seed)
+        seed = SeedSequence(effective_seed, spawn_key=(3,))
+        rng = np.random.default_rng(seed)
+        logger.info("Initializing genome from %s. Effective seed: %d", config.genome.ref_genome, effective_seed)
+        result, metadata = initialize_genome_data(config, paths, rng)
+        metadata.update(
+            run_mode="genome-init",
+            requested_random_seed=config.random_seed,
+            effective_random_seed=effective_seed,
+            genome_seed_spawn_key=list(seed.spawn_key),
+            bit_generator=type(rng.bit_generator).__name__,
+            numpy_version=np.__version__,
+            python_version=platform.python_version(),
+            hcdsim_phylo_version=__version__,
+            elapsed_seconds=perf_counter() - started,
+        )
+        contents = json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
+        handle = paths.metadata_file.open("x", encoding="utf-8")
+        try:
+            with handle:
+                handle.write(contents)
+        except BaseException:
+            with suppress(OSError):
+                paths.metadata_file.unlink()
+            raise
+        logger.info("Genome initialization complete. Outputs: %s", paths.root)
+        return result
+    except Exception:
+        logger.exception("Genome initialization failed")
+        raise
+    finally:
+        cleanup_logging()

@@ -3,7 +3,11 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import CellTreeSimulationConfig, SimulationConfig
+from .config import (
+    CellTreeSimulationConfig,
+    GenomeInitializationConfig,
+    SimulationConfig,
+)
 
 
 @dataclass(frozen=True)
@@ -49,8 +53,23 @@ class OutputPaths:
         return self.root / "metadata.json"
 
 
-def initialize_output(outdir: Path) -> OutputPaths:
-    """Create the output layout in a new or empty directory."""
+@dataclass(frozen=True)
+class GenomeOutputPaths:
+    """Absolute paths for a standalone genome initialization run."""
+
+    root: Path
+    genome_dir: Path
+    profile_dir: Path
+    logs_dir: Path
+    config_file: Path
+    log_file: Path
+
+    @property
+    def metadata_file(self) -> Path:
+        return self.root / "metadata.json"
+
+
+def _initialize_root(outdir: Path) -> Path:
     root = outdir.resolve()
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -60,6 +79,12 @@ def initialize_output(outdir: Path) -> OutputPaths:
     if next(root.iterdir(), None) is not None:
         raise FileExistsError(errno.EEXIST, "Output directory is not empty", root)
 
+    return root
+
+
+def initialize_output(outdir: Path) -> OutputPaths:
+    """Create the tree output layout in a new or empty directory."""
+    root = _initialize_root(outdir)
     tree_dir = root / "tree"
     logs_dir = root / "logs"
     tree_dir.mkdir()
@@ -73,11 +98,35 @@ def initialize_output(outdir: Path) -> OutputPaths:
     )
 
 
-def save_config(config: SimulationConfig | CellTreeSimulationConfig, path: Path) -> None:
+def initialize_genome_output(outdir: Path) -> GenomeOutputPaths:
+    """Create only the directories required for genome initialization."""
+    root = _initialize_root(outdir)
+    genome_dir = root / "genome"
+    profile_dir = root / "profile"
+    logs_dir = root / "logs"
+    for directory in (genome_dir, profile_dir, logs_dir):
+        directory.mkdir()
+    return GenomeOutputPaths(
+        root=root,
+        genome_dir=genome_dir,
+        profile_dir=profile_dir,
+        logs_dir=logs_dir,
+        config_file=root / "config.json",
+        log_file=logs_dir / "simulation.log",
+    )
+
+
+def save_config(
+    config: SimulationConfig | CellTreeSimulationConfig | GenomeInitializationConfig, path: Path,
+) -> None:
     """Write a complete UTF-8 JSON snapshot to a new file."""
     snapshot = config.model_dump(mode="json")
     snapshot["output"]["outdir"] = str(config.output.outdir.resolve())
-    if config.clone_tree.tree_newick is not None:
+    if isinstance(config, GenomeInitializationConfig):
+        snapshot["genome"]["ref_genome"] = str(config.genome.ref_genome.resolve())
+        if config.genome.snp_list is not None:
+            snapshot["genome"]["snp_list"] = str(config.genome.snp_list.resolve())
+    elif config.clone_tree.tree_newick is not None:
         snapshot["clone_tree"]["tree_newick"] = str(config.clone_tree.tree_newick.resolve())
 
     contents = json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n"

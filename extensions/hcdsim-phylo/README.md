@@ -9,6 +9,8 @@ The current release generates clone trees, assigns cell counts and writes
 Newick, CSV, PDF and run metadata. The Python API also generates standalone
 local cell trees. The API and CLI can attach these local trees to a clone
 skeleton and save the full topology and observed-cell mapping.
+Standalone genome initialization builds reference haplotypes, fixed genomic
+bins and a diploid haplotype-specific copy number state.
 
 ## Installation
 
@@ -213,3 +215,41 @@ For in-memory integration, import `integrate_cell_trees` from
 `hcdsim_phylo.tree`. Pass an allocated, lengthless clone tree with at least
 two founders rooted at `normal`, a `CellTreeConfig`, and a NumPy
 `SeedSequence` as the parent of the per-clone streams.
+
+## Genome initialization
+
+```powershell
+hcdsim-phylo genome-init --ref-genome input/hg38.fa --outdir output/genome --random-seed 42
+hcdsim-phylo genome-init --ref-genome input/toy.fa --chromosomes chrA chrB --genome-version custom --centromere chrA=500 --centromere chrB=300 --bin-size 100 --outdir output/toy --random-seed 42
+```
+
+Supply one uncompressed DNA FASTA. The default selection is `chr1` through
+`chr22` with 100,000 bp bins and HCDSIM's approximate hg38 arm division
+positions. Chromosome names must match the FASTA exactly. The output follows
+the selection order. Supply `--centromere NAME=POSITION` to override a
+built-in position or define one for a custom chromosome.
+
+You can pass `--snp-list` with a headerless four-column TSV containing
+chromosome, 1-based position, allele1 and allele2. Without that input,
+`--snp-ratio` controls random candidate density. In both modes, `--heho-ratio`
+controls the probability of attempting a single-haplotype substitution at an
+unambiguous candidate base. The phase CSV contains actual differences only.
+
+```python
+from hcdsim_phylo.config import GenomeConfig, GenomeInitializationConfig, OutputConfig
+from hcdsim_phylo.simulation import initialize_genome
+
+result = initialize_genome(GenomeInitializationConfig(
+    output=OutputConfig(outdir="output/genome_api"),
+    genome=GenomeConfig(ref_genome="input/hg38.fa"),
+    random_seed=42,
+))
+```
+
+Use a new or empty output directory. The run writes the full selected
+haplotypes, chromosome and bin tables, and SNP phases under `genome/`.
+`profile/normal_cn.npy` is an `int32` array shaped `(n_bins, 2)` with the
+maternal column first, paternal second and one copy on each at every bin.
+Bin coordinates are 1-based and inclusive. Zero-based bin IDs align the
+rows of `bins.csv`, `result.reference_heterozygous` and `result.normal_cn`.
+`metadata.json` records the effective seed and input file digests.

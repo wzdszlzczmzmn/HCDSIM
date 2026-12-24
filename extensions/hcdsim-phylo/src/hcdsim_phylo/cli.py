@@ -2,7 +2,11 @@ import argparse
 from pathlib import Path
 
 from . import __version__
-from .config import CellTreeSimulationConfig, SimulationConfig
+from .config import (
+    CellTreeSimulationConfig,
+    GenomeInitializationConfig,
+    SimulationConfig,
+)
 from .config.simulation import DEFAULT_FULL_TREE_LABEL_MODE, FULL_TREE_LABEL_MODES
 
 
@@ -50,6 +54,60 @@ def _add_clone_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--random-seed", type=int, help="Seed for reproducible simulation")
 
 
+def _parse_centromere(item: str) -> tuple[str, int]:
+    name, separator, position = item.rpartition("=")
+    if not separator or not name:
+        raise argparse.ArgumentTypeError("expected NAME=POSITION")
+    try:
+        return name, int(position)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected an integer position for {name!r}") from exc
+
+
+def _add_genome_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--ref-genome", type=Path, required=True, help="Uncompressed reference DNA FASTA")
+    parser.add_argument("--chromosomes", nargs="+", help="Exact FASTA names in output order (default: chr1 through chr22)")
+    parser.add_argument("--genome-version", help="Centromere table from hg19, hg38 (default) or custom")
+    parser.add_argument(
+        "--centromere", action="append", type=_parse_centromere, metavar="NAME=POSITION",
+        help="1-based centromere position. Repeat for different chromosomes.",
+    )
+    parser.add_argument("--bin-size", type=int, help="Bin size in bp (default: 100000)")
+    parser.add_argument(
+        "--snp-list", type=Path, help="Headerless SNP TSV with chromosome, 1-based position, allele1 and allele2",
+    )
+    parser.add_argument("--snp-ratio", type=float, help="Random candidate SNP proportion")
+    parser.add_argument("--heho-ratio", type=float, help="Probability of attempting a heterozygous substitution")
+    parser.add_argument("--max-cna-value", type=int, help="Per-bin total copy-number limit")
+    parser.add_argument("--outdir", type=Path, help="New or empty output directory")
+    parser.add_argument("--random-seed", type=int, help="Seed for reproducible initialization")
+
+
+def _run_genome_command(parser: argparse.ArgumentParser, arguments: dict) -> None:
+    settings = {}
+    if "outdir" in arguments:
+        settings["output"] = {"outdir": arguments.pop("outdir")}
+    if "random_seed" in arguments:
+        settings["random_seed"] = arguments.pop("random_seed")
+    if "max_cna_value" in arguments:
+        settings["cna_state"] = {"max_cna_value": arguments.pop("max_cna_value")}
+    if "centromere" in arguments:
+        centromeres = {}
+        for name, position in arguments.pop("centromere"):
+            if name in centromeres:
+                parser.error(f"duplicate --centromere for {name!r}")
+            centromeres[name] = position
+        arguments["centromeres"] = centromeres
+    settings["genome"] = arguments
+    try:
+        config = GenomeInitializationConfig.model_validate(settings)
+        from .simulation import initialize_genome
+
+        initialize_genome(config)
+    except (OSError, ValueError, ArithmeticError, RuntimeError) as exc:
+        parser.error(str(exc))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="hcdsim-phylo",
@@ -89,10 +147,19 @@ def main() -> None:
         "--full-tree-label-mode", choices=FULL_TREE_LABEL_MODES,
         help=f"Node labels for the optional full tree PDF (default: {DEFAULT_FULL_TREE_LABEL_MODE})",
     )
+    genome_init = commands.add_parser(
+        "genome-init",
+        help="Build reference haplotypes, fixed bins and a diploid CN state",
+        argument_default=argparse.SUPPRESS,
+    )
+    _add_genome_options(genome_init)
 
     arguments = vars(parser.parse_args())
     command = arguments.pop("command")
     if command is None:
+        return
+    if command == "genome-init":
+        _run_genome_command(genome_init, arguments)
         return
 
     run_parser = cell_tree if command == "cell-tree" else clone_tree
