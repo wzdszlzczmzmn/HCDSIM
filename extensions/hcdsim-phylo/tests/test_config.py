@@ -5,6 +5,7 @@ from pydantic import Field, ValidationError
 
 from hcdsim_phylo.config import (
     BaseConfig,
+    CellTreeConfig,
     CloneTreeConfig,
     OutputConfig,
     SimulationConfig,
@@ -234,3 +235,35 @@ def test_external_tree_rejects_directory_and_missing_file(tmp_path):
     for invalid_path in (tmp_path, tmp_path / "missing.newick"):
         with pytest.raises(ValidationError, match="tree_newick"):
             CloneTreeConfig(tree_newick=invalid_path)
+
+
+def test_cell_tree_config_defaults_and_independence():
+    current = CellTreeConfig()
+    assert current.model_dump() == {"tree_alpha": 10.0, "tree_beta": 10.0, "max_node_children": 4}
+    assert "cell_tree" not in SimulationConfig.model_fields
+    current.tree_alpha = "0.1"
+    current.tree_beta = b"100"
+    current.max_node_children = 2
+    assert (current.tree_alpha, current.tree_beta, current.max_node_children) == (0.1, 100.0, 2)
+    assert CellTreeConfig().tree_alpha == CloneTreeConfig().tree_alpha == 10.0
+    with pytest.raises(ValidationError, match="tree_beta"):
+        current.tree_beta = 0
+    assert current.tree_beta == 100.0
+
+
+@pytest.mark.parametrize("field", ["tree_alpha", "tree_beta"])
+@pytest.mark.parametrize("value", [0, -1, True, [], None, "bad", float("nan"), float("inf")])
+def test_cell_tree_config_rejects_invalid_beta_inputs(field, value):
+    with pytest.raises(ValidationError, match=field):
+        CellTreeConfig(**{field: value})
+
+
+@pytest.mark.parametrize("value", [1, -1, True, "2", 2.0])
+def test_cell_tree_config_requires_strict_maximum_degree(value):
+    with pytest.raises(ValidationError, match="max_node_children"):
+        CellTreeConfig(max_node_children=value)
+
+
+def test_cell_tree_config_rejects_unknown_fields():
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        CellTreeConfig(max_tree_depth=4)

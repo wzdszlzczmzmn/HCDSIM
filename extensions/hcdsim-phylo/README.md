@@ -6,7 +6,8 @@ cell-level CNA phylogenetic simulation.
 ## Project Status
 
 HCDSIM-Phylo generates clone trees, assigns cell counts and writes
-Newick, CSV, PDF and run metadata.
+Newick, CSV, PDF and run metadata. The Python API also generates
+standalone local cell trees.
 
 ## Installation
 
@@ -108,3 +109,35 @@ Phase 02.1, even with balance evaluation disabled. Use the effective seed in
 The clone tree algorithms and plot layout are adapted from the HCDSIM source
 at commit `c0925e771d9075837b9521670b132e61d63071aa`. The original copyright
 and permission notice are included in [LICENSE](LICENSE).
+
+## Standalone local cell trees
+
+```python
+import numpy as np
+
+from hcdsim_phylo.config import CellTreeConfig
+from hcdsim_phylo.tree import generate_cell_tree
+from hcdsim_phylo.tree.clone_tree import iter_nodes
+
+config = CellTreeConfig(tree_alpha=10.0, tree_beta=10.0, max_node_children=4)
+root = generate_cell_tree(num_cells=100, config=config, rng=np.random.default_rng(42))
+observed = [node for node in iter_nodes(root) if node.node_type == "observed_cell"]
+assert len(observed) == 100 and all(not node.children for node in observed)
+```
+
+`num_cells` is a positive Python integer. Every leaf represents one observed
+cell. Internal nodes are `cell_ancestor` nodes with 2 to
+`max_node_children` children. Setting the maximum to 2 gives a binary tree.
+A single observed cell is represented by the root alone and uses no RNG draws.
+The function uses the supplied NumPy generator. Recreating it with the same
+seed, configuration and software environment reproduces the local tree.
+
+The generator keeps HCDSIM's Beta-based ordered leaf selection, capped
+geometric child count and Beta interval splits. It caps the final split to
+reach the exact requested leaf count. The intervals are algorithmic attributes.
+Node names and IDs are local to each tree. Local nodes have `cell_no=0`,
+`clone_id=None` and `edge_length=None`.
+
+Local trees model observed cells and their simplified ancestral topology.
+This Python API runs in memory. It creates no simulation files and operates
+independently of the clone-tree CLI.
