@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .config import (
     CellTreeSimulationConfig,
+    CloneCNASimulationConfig,
     GenomeInitializationConfig,
     SimulationConfig,
 )
@@ -69,6 +70,14 @@ class GenomeOutputPaths:
         return self.root / "metadata.json"
 
 
+@dataclass(frozen=True)
+class CloneCNAOutputPaths(OutputPaths):
+    """One output root shared by the tree, genome and CNA profile writers."""
+
+    genome_dir: Path
+    profile_dir: Path
+
+
 def _initialize_root(outdir: Path) -> Path:
     root = outdir.resolve()
     try:
@@ -116,17 +125,33 @@ def initialize_genome_output(outdir: Path) -> GenomeOutputPaths:
     )
 
 
+def initialize_clone_cna_output(outdir: Path) -> CloneCNAOutputPaths:
+    """Reserve one run directory and create its tree, genome and profile areas."""
+    paths = initialize_output(outdir)
+    genome_dir, profile_dir = paths.root / "genome", paths.root / "profile"
+    genome_dir.mkdir()
+    profile_dir.mkdir()
+    return CloneCNAOutputPaths(
+        root=paths.root, tree_dir=paths.tree_dir, logs_dir=paths.logs_dir,
+        config_file=paths.config_file, log_file=paths.log_file,
+        genome_dir=genome_dir, profile_dir=profile_dir,
+    )
+
+
 def save_config(
-    config: SimulationConfig | CellTreeSimulationConfig | GenomeInitializationConfig, path: Path,
+    config: SimulationConfig | CellTreeSimulationConfig | GenomeInitializationConfig | CloneCNASimulationConfig,
+    path: Path,
 ) -> None:
     """Write a complete UTF-8 JSON snapshot to a new file."""
     snapshot = config.model_dump(mode="json")
     snapshot["output"]["outdir"] = str(config.output.outdir.resolve())
-    if isinstance(config, GenomeInitializationConfig):
+    if isinstance(config, (GenomeInitializationConfig, CloneCNASimulationConfig)):
         snapshot["genome"]["ref_genome"] = str(config.genome.ref_genome.resolve())
         if config.genome.snp_list is not None:
             snapshot["genome"]["snp_list"] = str(config.genome.snp_list.resolve())
-    elif config.clone_tree.tree_newick is not None:
+    if isinstance(config, (SimulationConfig, CellTreeSimulationConfig, CloneCNASimulationConfig)) and (
+        config.clone_tree.tree_newick is not None
+    ):
         snapshot["clone_tree"]["tree_newick"] = str(config.clone_tree.tree_newick.resolve())
 
     contents = json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n"

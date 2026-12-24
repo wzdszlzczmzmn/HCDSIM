@@ -7,6 +7,7 @@ from .genome import GenomeConfig
 from .output import OutputConfig
 from .simulation import (
     CellTreeSimulationConfig,
+    CloneCNASimulationConfig,
     GenomeInitializationConfig,
     SimulationConfig,
 )
@@ -17,6 +18,7 @@ __all__ = [
     "CNAStateConfig",
     "CellTreeConfig",
     "CellTreeSimulationConfig",
+    "CloneCNASimulationConfig",
     "CloneTreeConfig",
     "GenomeConfig",
     "GenomeInitializationConfig",

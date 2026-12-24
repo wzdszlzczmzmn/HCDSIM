@@ -4,6 +4,9 @@ from pathlib import Path
 from . import __version__
 from .config import (
     CellTreeSimulationConfig,
+    CloneCNASimulationConfig,
+    CNAEventConfig,
+    GenomeConfig,
     GenomeInitializationConfig,
     SimulationConfig,
 )
@@ -64,7 +67,7 @@ def _parse_centromere(item: str) -> tuple[str, int]:
         raise argparse.ArgumentTypeError(f"expected an integer position for {name!r}") from exc
 
 
-def _add_genome_options(parser: argparse.ArgumentParser) -> None:
+def _add_genome_options(parser: argparse.ArgumentParser, *, include_run_options: bool = True) -> None:
     parser.add_argument("--ref-genome", type=Path, required=True, help="Uncompressed reference DNA FASTA")
     parser.add_argument("--chromosomes", nargs="+", help="Exact FASTA names in output order (default: chr1 through chr22)")
     parser.add_argument("--genome-version", help="Centromere table from hg19, hg38 (default) or custom")
@@ -79,16 +82,12 @@ def _add_genome_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--snp-ratio", type=float, help="Random candidate SNP proportion")
     parser.add_argument("--heho-ratio", type=float, help="Probability of attempting a heterozygous substitution")
     parser.add_argument("--max-cna-value", type=int, help="Per-bin total copy-number limit")
-    parser.add_argument("--outdir", type=Path, help="New or empty output directory")
-    parser.add_argument("--random-seed", type=int, help="Seed for reproducible initialization")
+    if include_run_options:
+        parser.add_argument("--outdir", type=Path, help="New or empty output directory")
+        parser.add_argument("--random-seed", type=int, help="Seed for reproducible initialization")
 
 
-def _run_genome_command(parser: argparse.ArgumentParser, arguments: dict) -> None:
-    settings = {}
-    if "outdir" in arguments:
-        settings["output"] = {"outdir": arguments.pop("outdir")}
-    if "random_seed" in arguments:
-        settings["random_seed"] = arguments.pop("random_seed")
+def _take_genome_settings(parser: argparse.ArgumentParser, arguments: dict, settings: dict) -> None:
     if "max_cna_value" in arguments:
         settings["cna_state"] = {"max_cna_value": arguments.pop("max_cna_value")}
     if "centromere" in arguments:
@@ -98,7 +97,16 @@ def _run_genome_command(parser: argparse.ArgumentParser, arguments: dict) -> Non
                 parser.error(f"duplicate --centromere for {name!r}")
             centromeres[name] = position
         arguments["centromeres"] = centromeres
-    settings["genome"] = arguments
+    settings["genome"] = {field: arguments.pop(field) for field in GenomeConfig.model_fields if field in arguments}
+
+
+def _run_genome_command(parser: argparse.ArgumentParser, arguments: dict) -> None:
+    settings = {}
+    if "outdir" in arguments:
+        settings["output"] = {"outdir": arguments.pop("outdir")}
+    if "random_seed" in arguments:
+        settings["random_seed"] = arguments.pop("random_seed")
+    _take_genome_settings(parser, arguments, settings)
     try:
         config = GenomeInitializationConfig.model_validate(settings)
         from .simulation import initialize_genome
@@ -106,6 +114,27 @@ def _run_genome_command(parser: argparse.ArgumentParser, arguments: dict) -> Non
         initialize_genome(config)
     except (OSError, ValueError, ArithmeticError, RuntimeError) as exc:
         parser.error(str(exc))
+
+
+def _parse_weights(value: str) -> list[float]:
+    return [float(part) for part in value.split(",")]
+
+
+def _parse_lambdas(value: str) -> list[int]:
+    return [int(part) for part in value.split(",")]
+
+
+def _add_clone_cna_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--cna-prob", type=float, help="Ordinary CNA candidate probability")
+    parser.add_argument("--del-prob", type=float, help="Probability for deletion sampling")
+    parser.add_argument("--cna-copy-param", type=float, help="Geometric copy-number sampling parameter")
+    parser.add_argument("--weights", type=_parse_weights, help="Comma-separated Poisson mixture weights")
+    parser.add_argument("--lambdas", type=_parse_lambdas, help="Comma-separated Poisson means in bins")
+    parser.add_argument("--chrom-cna-no", type=int, help="Number of chromosome CNA requests")
+    parser.add_argument("--chrom-arm-rate", type=float, help="Probability of choosing a chromosome arm")
+    parser.add_argument("--loh-cna-no", type=int, help="Number of dedicated LOH requests")
+    parser.add_argument("--wgd", action="store_true", help="Initialize WGD at the first tumor clone in BFS order")
+    parser.add_argument("--max-ploidy", type=int, help="Requested initial WGD ploidy, rounded down to an even value")
 
 
 def main() -> None:
@@ -153,6 +182,19 @@ def main() -> None:
         argument_default=argparse.SUPPRESS,
     )
     _add_genome_options(genome_init)
+    clone_cna = commands.add_parser(
+        "clone-cna",
+        help="Simulate one round of CNA evolution on a clone tree",
+        description=(
+            "Simulate one clone CNA round and detect mirrored CN without retrying. "
+            "Coordinates are 1-based and inclusive. --cell-no allocates clone quotas only. "
+            "An external Newick tree supplies the actual clone count."
+        ),
+        argument_default=argparse.SUPPRESS,
+    )
+    _add_clone_options(clone_cna)
+    _add_genome_options(clone_cna, include_run_options=False)
+    _add_clone_cna_options(clone_cna)
 
     arguments = vars(parser.parse_args())
     command = arguments.pop("command")
@@ -162,7 +204,7 @@ def main() -> None:
         _run_genome_command(genome_init, arguments)
         return
 
-    run_parser = cell_tree if command == "cell-tree" else clone_tree
+    run_parser = {"clone-tree": clone_tree, "cell-tree": cell_tree, "clone-cna": clone_cna}[command]
     settings = {}
     if "outdir" in arguments:
         settings["output"] = {"outdir": arguments.pop("outdir")}
@@ -172,6 +214,11 @@ def main() -> None:
     if command == "cell-tree":
         local_options = ("cell_tree_alpha", "cell_tree_beta", "cell_max_node_children")
         settings["cell_tree"] = {name[5:]: arguments.pop(name) for name in local_options if name in arguments}
+    if command == "clone-cna":
+        _take_genome_settings(run_parser, arguments, settings)
+        settings["clone_cna"] = {
+            field: arguments.pop(field) for field in CNAEventConfig.model_fields if field in arguments
+        }
     if "clone_proportions" in arguments:
         proportions = {}
         for name, value in arguments["clone_proportions"]:
@@ -186,6 +233,11 @@ def main() -> None:
             from .simulation import simulate_cell_tree
 
             simulate_cell_tree(config)
+        elif command == "clone-cna":
+            clone_cna_config = CloneCNASimulationConfig.model_validate(settings)
+            from .simulation import simulate_clone_cna
+
+            simulate_clone_cna(clone_cna_config)
         else:
             clone_config = SimulationConfig.model_validate(settings)
             from .simulation import simulate_clone_tree
@@ -194,7 +246,7 @@ def main() -> None:
     except (OSError, ValueError, ArithmeticError) as exc:
         run_parser.error(str(exc))
     except RuntimeError as exc:
-        if command != "cell-tree":
+        if command == "clone-tree":
             raise
         run_parser.error(str(exc))
 

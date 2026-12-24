@@ -9,8 +9,8 @@ from typing import BinaryIO
 import numpy as np
 from numpy.random import Generator
 
-from ..config import GenomeInitializationConfig
-from ..paths import GenomeOutputPaths
+from ..config import CloneCNASimulationConfig, GenomeInitializationConfig
+from ..paths import CloneCNAOutputPaths, GenomeOutputPaths
 from .fasta import FastaRecord, read_chromosome, scan_fasta, write_fasta_record
 from .haplotype import build_haplotypes, load_candidate_snps, random_candidates
 from .layout import GenomeLayout, build_layout
@@ -36,8 +36,8 @@ def _write_reference_haplotypes(
     ref_path: Path,
     records: dict[str, FastaRecord],
     layout: GenomeLayout,
-    config: GenomeInitializationConfig,
-    paths: GenomeOutputPaths,
+    config: GenomeInitializationConfig | CloneCNASimulationConfig,
+    paths: GenomeOutputPaths | CloneCNAOutputPaths,
     rng: Generator,
     reference_heterozygous: np.ndarray,
     external: dict[str, dict[int, tuple[int, int]]] | None,
@@ -108,7 +108,9 @@ def _write_layout(
 
 
 def initialize_genome_data(
-    config: GenomeInitializationConfig, paths: GenomeOutputPaths, rng: Generator,
+    config: GenomeInitializationConfig | CloneCNASimulationConfig,
+    paths: GenomeOutputPaths | CloneCNAOutputPaths,
+    rng: Generator,
 ) -> tuple[GenomeInitializationResult, dict[str, object]]:
     """Build genome data with an explicit RNG and pre-created output directories."""
     genome = config.genome

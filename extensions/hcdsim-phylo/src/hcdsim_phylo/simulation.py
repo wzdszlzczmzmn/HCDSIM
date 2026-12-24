@@ -1,4 +1,4 @@
-"""Run tree simulations and standalone genome initialization."""
+"""Run tree, genome and clone CNA simulations."""
 
 import hashlib
 import json
@@ -7,14 +7,22 @@ import platform
 import secrets
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from time import perf_counter
 
 import numpy as np
 from numpy.random import Generator, SeedSequence
 
 from . import __version__
+from .clone_evolution import (
+    CloneCNAState,
+    _validate_clone_cna_tree,
+    simulate_clone_cna_states,
+)
+from .clone_profile import find_mirrored_clones, write_clone_profiles
 from .config import (
     CellTreeSimulationConfig,
+    CloneCNASimulationConfig,
     CloneTreeConfig,
     GenomeInitializationConfig,
     SimulationConfig,
@@ -22,7 +30,13 @@ from .config import (
 from .config.simulation import FullTreeLabelMode
 from .genome.initialization import GenomeInitializationResult, initialize_genome_data
 from .log_config import cleanup_logging, configure_logging
-from .paths import OutputPaths, initialize_genome_output, initialize_output, save_config
+from .paths import (
+    OutputPaths,
+    initialize_clone_cna_output,
+    initialize_genome_output,
+    initialize_output,
+    save_config,
+)
 from .tree.clone_tree import (
     TreeNode,
     _assign_cells,
@@ -54,8 +68,29 @@ class CellTreeSimulationResult:
     full_tree: TreeNode
 
 
+@dataclass
+class CloneCNASimulationResult:
+    """Clone tree, shared genome and the independent CNA state of each clone."""
+
+    clone_tree: TreeNode
+    genome: GenomeInitializationResult
+    clone_states: dict[int, CloneCNAState]
+
+
 def _effective_seed(requested_seed: int | None) -> int:
     return requested_seed if requested_seed is not None else secrets.randbits(128)
+
+
+def _write_success_metadata(path: Path, metadata: dict[str, object]) -> None:
+    contents = json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
+    handle = path.open("x", encoding="utf-8")
+    try:
+        with handle:
+            handle.write(contents)
+    except BaseException:
+        with suppress(OSError):
+            path.unlink()
+        raise
 
 
 def _prepare_clone_tree(
@@ -302,19 +337,100 @@ def initialize_genome(config: GenomeInitializationConfig) -> GenomeInitializatio
             hcdsim_phylo_version=__version__,
             elapsed_seconds=perf_counter() - started,
         )
-        contents = json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
-        handle = paths.metadata_file.open("x", encoding="utf-8")
-        try:
-            with handle:
-                handle.write(contents)
-        except BaseException:
-            with suppress(OSError):
-                paths.metadata_file.unlink()
-            raise
+        _write_success_metadata(paths.metadata_file, metadata)
         logger.info("Genome initialization complete. Outputs: %s", paths.root)
         return result
     except Exception:
         logger.exception("Genome initialization failed")
+        raise
+    finally:
+        cleanup_logging()
+
+
+def simulate_clone_cna(config: CloneCNASimulationConfig) -> CloneCNASimulationResult:
+    """Generate a clone tree, initialize its reference, then simulate one CNA round."""
+    config = CloneCNASimulationConfig.model_validate(config.model_dump(mode="python", warnings=False))
+    started = perf_counter()
+    paths = initialize_clone_cna_output(config.output.outdir)
+    configure_logging(paths.log_file)
+    try:
+        save_config(config, paths.config_file)
+        effective_seed = _effective_seed(config.random_seed)
+        topology_seed = SeedSequence(effective_seed, spawn_key=(0,))
+        genome_seed = SeedSequence(effective_seed, spawn_key=(3,))
+        cna_seed = SeedSequence(effective_seed, spawn_key=(4,))
+
+        stage = perf_counter()
+        root, metadata = _prepare_clone_tree(
+            config.clone_tree, np.random.default_rng(topology_seed), config.random_seed, effective_seed,
+        )
+        nodes = _validate_clone_cna_tree(root)
+        timings = {"clone_tree": perf_counter() - stage}
+
+        stage = perf_counter()
+        genome, genome_metadata = initialize_genome_data(config, paths, np.random.default_rng(genome_seed))
+        timings["genome"] = perf_counter() - stage
+
+        stage = perf_counter()
+        logger.info("Evolving %d clones across %d bins in one round", len(nodes), genome.layout.n_bins)
+        cna_rng = np.random.default_rng(cna_seed)
+        states = simulate_clone_cna_states(
+            root, genome.layout, genome.normal_cn, genome.reference_heterozygous,
+            config.clone_cna, config.cna_state, cna_rng,
+        )
+        timings["clone_cna"] = perf_counter() - stage
+        wgd = None
+        if config.clone_cna.wgd:
+            node = root.children[0]
+            initial_cn = states[node.id].cn[0].tolist()
+            wgd = {"clone_id": node.id, "clone_name": node.name, "cn": initial_cn}
+            logger.info("Initial WGD at %s with maternal/paternal CN %s", node.name, initial_cn)
+
+        stage = perf_counter()
+        mirrors = find_mirrored_clones(genome.layout, nodes, states)
+        unique_regions = len({row[:3] for row in mirrors})
+        timings["mirror_detection"] = perf_counter() - stage
+        logger.info("Mirror detection yielded %d pair regions and %d distinct coordinates", len(mirrors), unique_regions)
+
+        stage = perf_counter()
+        _write_clone_outputs(root, paths)
+        logger.info("Writing clone CNA tables to %s", paths.profile_dir)
+        profile_artifacts = write_clone_profiles(paths.profile_dir, genome.layout, nodes, states, mirrors)
+        timings["output"] = perf_counter() - stage
+        genome_artifacts = genome_metadata.pop("artifacts")
+
+        metadata.update(
+            run_mode="clone-cna",
+            topology_seed_spawn_key=list(topology_seed.spawn_key),
+            topology_rng_used=config.clone_tree.tree_newick is None,
+            genome_seed_spawn_key=list(genome_seed.spawn_key),
+            clone_cna_seed_spawn_key=list(cna_seed.spawn_key),
+            clone_cna_bit_generator=type(cna_rng.bit_generator).__name__,
+            clone_bfs=[{"id": node.id, "name": node.name} for node in nodes],
+            normal_clone_id=root.id,
+            genome=genome_metadata,
+            wgd_enabled=config.clone_cna.wgd,
+            initial_wgd=wgd,
+            clone_cna_rounds=1,
+            mirror_retry=False,
+            mirrored_rows=len(mirrors),
+            unique_mirrored_regions=unique_regions,
+            clone_change_rows=sum(len(state.changes) for state in states.values()),
+            artifacts={
+                **genome_artifacts,
+                "clone_tree": str(paths.clone_tree_file),
+                "clone_nodes": str(paths.clone_nodes_file),
+                "clone_tree_pdf": str(paths.clone_tree_pdf),
+                **profile_artifacts,
+            },
+            stage_seconds=timings,
+            elapsed_seconds=perf_counter() - started,
+        )
+        _write_success_metadata(paths.metadata_file, metadata)
+        logger.info("Clone CNA simulation complete. Outputs: %s", paths.root)
+        return CloneCNASimulationResult(root, genome, states)
+    except Exception:
+        logger.exception("Clone CNA simulation failed")
         raise
     finally:
         cleanup_logging()

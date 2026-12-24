@@ -11,6 +11,8 @@ local cell trees. The API and CLI can attach these local trees to a clone
 skeleton and save the full topology and observed-cell mapping.
 Standalone genome initialization builds reference haplotypes, fixed genomic
 bins and a diploid haplotype-specific copy number state.
+The clone CNA workflow combines these inputs to simulate CNA evolution
+across a clone tree and write clone copy-number profiles.
 
 ## Installation
 
@@ -253,3 +255,52 @@ maternal column first, paternal second and one copy on each at every bin.
 Bin coordinates are 1-based and inclusive. Zero-based bin IDs align the
 rows of `bins.csv`, `result.reference_heterozygous` and `result.normal_cn`.
 `metadata.json` records the effective seed and input file digests.
+
+## Clone-level CNA evolution
+
+```powershell
+hcdsim-phylo clone-cna --ref-genome input/hg38.fa --clone-no 6 --cell-no 60 --outdir output/clone_cna --random-seed 42
+hcdsim-phylo clone-cna --ref-genome input/hg38.fa --tree-newick input/clones.newick --cell-no 60 --wgd --max-ploidy 7 --outdir output/clone_cna_wgd --random-seed 42
+```
+
+Use a new or empty output directory. The random-tree clone count includes
+`normal`. An external Newick rooted at `normal` supplies the actual clone
+count and child order. `--cell-no` allocates quotas to the clones.
+`--chrom-cna-no` defaults to 2 and must fit the selected chromosome count.
+`--weights` and `--lambdas` accept comma-separated Poisson mixture settings.
+
+With `--wgd`, the first child of `normal` receives the initial WGD state.
+For example, `--max-ploidy 7` sets three copies per haplotype, which requires
+`--max-cna-value` of at least 6. The workflow simulates one breadth-first
+round and then records mirrored CN patterns. An empty mirror table is a
+valid result.
+
+```python
+from hcdsim_phylo.config import CloneCNASimulationConfig, CloneTreeConfig, GenomeConfig, OutputConfig
+from hcdsim_phylo.simulation import simulate_clone_cna
+
+result = simulate_clone_cna(CloneCNASimulationConfig(
+    output=OutputConfig(outdir="output/clone_cna_api"),
+    clone_tree=CloneTreeConfig(clone_no=6, cell_no=60),
+    genome=GenomeConfig(ref_genome="input/hg38.fa"),
+    random_seed=42,
+))
+root_state = result.clone_states[result.clone_tree.id]
+```
+
+The run writes the existing clone tree files under `tree/`, the genome
+initialization files under `genome/`, and the diploid input under
+`profile/normal_cn.npy`. The additional files under `profile/` are:
+
+| File | Content |
+| --- | --- |
+| `clone_cna_profile.csv` | `Chromosome,Start,End` followed by maternal\|paternal CN for each clone in BFS order |
+| `clone_maternal_cna_matrix.csv` | `chrom:start-end` row indices and `<clone>_maternal_cnas` columns |
+| `clone_paternal_cna_matrix.csv` | The same row indices and `<clone>_paternal_cnas` columns |
+| `clone_changes.csv` | Seven-field parent-to-child changes in BFS order |
+| `mirrored_subclonal_cnas.csv` | Clone pairs with mirrored haplotype-specific CN and their merged intervals |
+
+Coordinates are 1-based and inclusive. The in-memory result exposes
+independent states by clone node ID, including each edge's changes and
+the clone's reservation labels. `metadata.json` records the tree source,
+effective seed, random-stream keys, WGD state, and mirror statistics.
