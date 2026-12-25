@@ -3,9 +3,11 @@ from pathlib import Path
 
 from . import __version__
 from .config import (
+    CellCNAEventConfig,
     CellTreeSimulationConfig,
     CloneCNASimulationConfig,
     CNAEventConfig,
+    CNASimulationConfig,
     GenomeConfig,
     GenomeInitializationConfig,
     SimulationConfig,
@@ -124,18 +126,35 @@ def _parse_lambdas(value: str) -> list[int]:
     return [int(part) for part in value.split(",")]
 
 
-def _add_clone_cna_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--cna-prob", type=float, help="Ordinary CNA candidate probability")
-    parser.add_argument("--del-prob", type=float, help="Probability for deletion sampling")
-    parser.add_argument("--cna-copy-param", type=float, help="Geometric copy-number sampling parameter")
-    parser.add_argument("--weights", type=_parse_weights, help="Comma-separated Poisson mixture weights")
-    parser.add_argument("--lambdas", type=_parse_lambdas, help="Comma-separated Poisson means in bins")
-    parser.add_argument("--chrom-cna-no", type=int, help="Number of chromosome CNA requests")
-    parser.add_argument("--chrom-arm-rate", type=float, help="Probability of choosing a chromosome arm")
-    parser.add_argument("--loh-cna-no", type=int, help="Number of dedicated LOH requests")
-    parser.add_argument("--wgd", action="store_true", help="Initialize WGD at the first tumor clone in BFS order")
-    parser.add_argument("--max-ploidy", type=int, help="Requested initial WGD ploidy, rounded down to an even value")
+def _add_cna_sampling_options(parser: argparse.ArgumentParser, prefix: str) -> None:
+    parser.add_argument(f"--{prefix}cna-prob", type=float, help="Ordinary CNA candidate probability")
+    parser.add_argument(f"--{prefix}del-prob", type=float, help="Probability for deletion sampling")
+    parser.add_argument(f"--{prefix}cna-copy-param", type=float, help="Geometric copy-number sampling parameter")
+    parser.add_argument(f"--{prefix}weights", type=_parse_weights, help="Comma-separated Poisson mixture weights")
+    parser.add_argument(f"--{prefix}lambdas", type=_parse_lambdas, help="Comma-separated Poisson means in bins")
 
+
+def _add_clone_cna_options(parser: argparse.ArgumentParser, prefix: str = "") -> None:
+    _add_cna_sampling_options(parser, prefix)
+    parser.add_argument(f"--{prefix}chrom-cna-no", type=int, help="Number of chromosome CNA requests")
+    parser.add_argument(f"--{prefix}chrom-arm-rate", type=float, help="Probability of choosing a chromosome arm")
+    parser.add_argument(f"--{prefix}loh-cna-no", type=int, help="Number of dedicated LOH requests")
+    parser.add_argument(f"--{prefix}wgd", action="store_true", help="Initialize WGD at the first tumor clone in BFS order")
+    parser.add_argument(f"--{prefix}max-ploidy", type=int, help="Requested initial WGD ploidy, rounded down to an even value")
+
+
+def _add_cell_tree_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--cell-tree-alpha", type=float, help="Local Beta splitting shape parameter alpha")
+    parser.add_argument("--cell-tree-beta", type=float, help="Local Beta splitting shape parameter beta")
+    parser.add_argument("--cell-max-node-children", type=int, help="Maximum children in each local cell tree")
+    parser.add_argument(
+        "--render-full-tree-pdf", action="store_true", help="Render the optional full tree PDF (off by default)",
+    )
+
+    parser.add_argument(
+        "--full-tree-label-mode", choices=FULL_TREE_LABEL_MODES,
+        help=f"Node labels for the optional full tree PDF (default: {DEFAULT_FULL_TREE_LABEL_MODE})",
+    )
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -165,17 +184,7 @@ def main() -> None:
     )
     _add_clone_options(clone_tree)
     _add_clone_options(cell_tree)
-    cell_tree.add_argument("--cell-tree-alpha", type=float, help="Local Beta splitting shape parameter alpha")
-    cell_tree.add_argument("--cell-tree-beta", type=float, help="Local Beta splitting shape parameter beta")
-    cell_tree.add_argument("--cell-max-node-children", type=int, help="Maximum children in each local cell tree")
-    cell_tree.add_argument(
-        "--render-full-tree-pdf", action="store_true", help="Render the optional full tree PDF (off by default)",
-    )
-
-    cell_tree.add_argument(
-        "--full-tree-label-mode", choices=FULL_TREE_LABEL_MODES,
-        help=f"Node labels for the optional full tree PDF (default: {DEFAULT_FULL_TREE_LABEL_MODE})",
-    )
+    _add_cell_tree_options(cell_tree)
     genome_init = commands.add_parser(
         "genome-init",
         help="Build reference haplotypes, fixed bins and a diploid CN state",
@@ -195,6 +204,29 @@ def main() -> None:
     _add_clone_options(clone_cna)
     _add_genome_options(clone_cna, include_run_options=False)
     _add_clone_cna_options(clone_cna)
+    simulate = commands.add_parser(
+        "simulate",
+        help="Simulate clone and cell CNA, observed profiles and full-tree ground truth",
+        description=(
+            "Run complete CNA simulation on a random or external clone tree. "
+            "Mirror retry accepts the first of up to four rounds with at least three distinct mirror intervals, "
+            "or the fourth round if the threshold is never reached."
+        ),
+        argument_default=argparse.SUPPRESS,
+    )
+    _add_clone_options(simulate)
+    _add_cell_tree_options(simulate)
+    _add_genome_options(simulate, include_run_options=False)
+    _add_clone_cna_options(simulate, "clone-")
+    _add_cna_sampling_options(simulate, "cell-")
+    simulate.add_argument(
+        "--no-mirror-retry", dest="mirror_retry", action="store_false",
+        help="Accept the first CNA round and still report mirrored CNA",
+    )
+    simulate.add_argument(
+        "--no-ancestor-cn", dest="write_ancestor_cn", action="store_false",
+        help="Omit the ancestor NPY and mapping CSV",
+    )
 
     arguments = vars(parser.parse_args())
     command = arguments.pop("command")
@@ -204,18 +236,29 @@ def main() -> None:
         _run_genome_command(genome_init, arguments)
         return
 
-    run_parser = {"clone-tree": clone_tree, "cell-tree": cell_tree, "clone-cna": clone_cna}[command]
+    run_parser = {
+        "clone-tree": clone_tree, "cell-tree": cell_tree, "clone-cna": clone_cna, "simulate": simulate,
+    }[command]
     settings = {}
     if "outdir" in arguments:
         settings["output"] = {"outdir": arguments.pop("outdir")}
-    for field in ("random_seed", "render_full_tree_pdf", "full_tree_label_mode"):
+    for field in (
+        "random_seed", "render_full_tree_pdf", "full_tree_label_mode", "mirror_retry", "write_ancestor_cn",
+    ):
         if field in arguments:
             settings[field] = arguments.pop(field)
-    if command == "cell-tree":
+    if command in {"cell-tree", "simulate"}:
         local_options = ("cell_tree_alpha", "cell_tree_beta", "cell_max_node_children")
         settings["cell_tree"] = {name[5:]: arguments.pop(name) for name in local_options if name in arguments}
-    if command == "clone-cna":
+    if command in {"clone-cna", "simulate"}:
         _take_genome_settings(run_parser, arguments, settings)
+    if command == "simulate":
+        for prefix, model in (("clone", CNAEventConfig), ("cell", CellCNAEventConfig)):
+            settings[f"{prefix}_cna"] = {
+                field: arguments.pop(f"{prefix}_{field}")
+                for field in model.model_fields if f"{prefix}_{field}" in arguments
+            }
+    elif command == "clone-cna":
         settings["clone_cna"] = {
             field: arguments.pop(field) for field in CNAEventConfig.model_fields if field in arguments
         }
@@ -233,6 +276,11 @@ def main() -> None:
             from .simulation import simulate_cell_tree
 
             simulate_cell_tree(config)
+        elif command == "simulate":
+            cna_config = CNASimulationConfig.model_validate(settings)
+            from .simulation import simulate_cna
+
+            simulate_cna(cna_config)
         elif command == "clone-cna":
             clone_cna_config = CloneCNASimulationConfig.model_validate(settings)
             from .simulation import simulate_clone_cna

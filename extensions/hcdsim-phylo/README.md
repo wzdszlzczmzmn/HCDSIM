@@ -339,3 +339,87 @@ sets the base candidate probability, deletion probability, geometric copy
 parameter, and Poisson mixture weights and means. Tumor lineage edges
 inherit their direct parent's CN and reservation history. Attachment edges
 and the normal lineage pass their state through by copying it.
+
+## Complete clone and cell CNA simulation
+
+With a local hg38 FASTA and a new or empty output directory, run:
+
+```powershell
+hcdsim-phylo simulate --ref-genome input/hg38.fa --clone-no 6 --cell-no 100 --random-seed 42 --outdir output/full_cna
+```
+
+Use `--tree-newick input/clones.newick` to supply a clone tree rooted at
+`normal`. Clone and cell event settings are independent. For example,
+`--clone-cna-prob 0.04 --cell-cna-prob 0.02` sets the two base candidate
+probabilities. Both levels accept prefixed `del-prob`, `cna-copy-param`,
+`weights` and `lambdas` options. Chromosome CNA, dedicated LOH and initial WGD
+options use the clone prefix. Both levels share `--max-cna-value`. Run
+`hcdsim-phylo simulate --help` for all options.
+
+Mirror retry is enabled by default. The simulator runs both CNA levels per
+round and accepts the first round with at least three distinct merged
+physical mirror intervals. After four rounds it accepts the fourth even
+if the score is below three. Use `--no-mirror-retry` to accept the first
+round and still write its mirror table. Metadata records the effective
+seed, per-round scores, accepted round and acceptance reason.
+
+```python
+from hcdsim_phylo.config import (
+    CellCNAEventConfig, CloneTreeConfig, CNAEventConfig, CNASimulationConfig, GenomeConfig, OutputConfig,
+)
+from hcdsim_phylo.simulation import simulate_cna
+
+result = simulate_cna(CNASimulationConfig(
+    output=OutputConfig(outdir="output/full_cna_api"),
+    clone_tree=CloneTreeConfig(clone_no=6, cell_no=100),
+    genome=GenomeConfig(ref_genome="input/hg38.fa"),
+    clone_cna=CNAEventConfig(cna_prob=0.04),
+    cell_cna=CellCNAEventConfig(cna_prob=0.02),
+    random_seed=42,
+))
+print(result.effective_seed, result.retry.accepted_round, result.retry.acceptance_reason)
+```
+
+The result contains both trees and a shared genome. The accepted founder
+and local states are keyed by node ID in `result.clone_states` and
+`result.cell_states`. The following files complement the existing tree,
+genome, clone profile and configuration outputs.
+
+| File | Format and order |
+| --- | --- |
+| `profile/cell_cna_profile.csv` | `Chromosome,Start,End`, then maternal\|paternal CN by cell in `observed_cells.csv` order |
+| `profile/cell_maternal_cna_matrix.csv`, `profile/cell_paternal_cna_matrix.csv` | Empty index header, `chr:start-end` row labels, original cell names and integer CN |
+| `profile/cell_changes.csv` | Direct incoming-edge records for local ancestors and observed cells in full-tree BFS order |
+| `truth/full_tree_changes.csv` | Direct edge records for the entire tree in full-tree BFS order, including clone edges |
+| `truth/ancestor_cn.npy`, `truth/ancestor_nodes.csv` | `int32` array with axes ancestor in full-tree BFS order, global bin, haplotype (maternal, paternal). The mapping identifies each array row by its true node ID, name and clone ID. |
+
+All CN matrices follow `bins.csv` row order. Observed columns include
+normal cells, which remain diploid, and exclude founders and ancestors.
+The three change tables use `Parent,Child,Haplotype,Type,Segment,Length,Change`.
+The cell table identifies each immediate parent, whereas original HCDSIM
+reports additional cell changes relative to the clone. Use `--no-ancestor-cn`
+to omit the two ancestor files while retaining all local states in the
+Python result. Use `--render-full-tree-pdf` for an optional full-tree PDF.
+
+The tree files preserve the original simulation topology with no numeric
+branch lengths. The saved files support replay of copy numbers. Reservation
+labels are available in the in-memory API result. A new run uses the recorded
+effective seed and its input configuration.
+A successful file replay verifies engineering consistency. Biological
+validity and parameter calibration require separate evaluation.
+
+From the extension root, create a small FASTA in a fresh temporary directory,
+simulate 24 cells, and replay the saved files.
+
+```powershell
+$example = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $example | Out-Null
+$reference = Join-Path $example 'toy.fa'
+@('>toyA', ('ACGT' * 250), '>toyB', ('TGCA' * 250)) | Set-Content -LiteralPath $reference -Encoding ascii
+$run = Join-Path $example 'run'
+hcdsim-phylo simulate --ref-genome $reference --chromosomes toyA toyB `
+    --genome-version custom --centromere toyA=500 --centromere toyB=500 --bin-size 10 `
+    --clone-no 4 --cell-no 24 --clone-chrom-cna-no 1 --clone-loh-cna-no 2 `
+    --snp-ratio 0.02 --random-seed 42 --no-mirror-retry --outdir $run
+python tests/cna_simulation_replay.py $run
+```

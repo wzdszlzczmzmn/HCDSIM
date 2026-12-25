@@ -1,4 +1,4 @@
-"""Run tree, genome and clone CNA simulations."""
+"""Run tree, genome and CNA simulations."""
 
 import hashlib
 import json
@@ -6,28 +6,34 @@ import logging
 import platform
 import secrets
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from os import linesep
 from pathlib import Path
 from time import perf_counter
+from typing import Literal
 
 import numpy as np
 from numpy.random import Generator, SeedSequence
 
 from . import __version__
+from .cell_evolution import CellCNAState, simulate_cell_cna_states
+from .cell_profile import _validate_observed_columns, write_cell_profiles
 from .clone_evolution import (
     CloneCNAState,
     _validate_clone_cna_tree,
     simulate_clone_cna_states,
 )
-from .clone_profile import find_mirrored_clones, write_clone_profiles
+from .clone_profile import MirrorRow, find_mirrored_clones, write_clone_profiles
 from .config import (
+    CellTreeConfig,
     CellTreeSimulationConfig,
     CloneCNASimulationConfig,
     CloneTreeConfig,
+    CNASimulationConfig,
     GenomeInitializationConfig,
     SimulationConfig,
 )
-from .config.simulation import FullTreeLabelMode
+from .config.simulation import FullTreeLabelMode, _check_clone_cna_parameters
 from .genome.initialization import GenomeInitializationResult, initialize_genome_data
 from .log_config import cleanup_logging, configure_logging
 from .paths import (
@@ -53,11 +59,14 @@ from .tree.io import (
     write_full_tree_tables,
 )
 from .tree.visualization import draw_tree_to_pdf
+from .truth import write_ancestor_cn, write_full_tree_changes
 
 logger = logging.getLogger(__name__)
 _TREE_SELECTION_STRATEGY = "non_destructive_balance_v1"
 _BRANCH_LENGTH_STRATEGY = "topology_only"
 _CELL_ALLOCATION_STRATEGY = "largest_remainder_v1"
+_MIRROR_THRESHOLD = 3
+_MIRROR_MAX_ROUNDS = 4
 
 
 @dataclass
@@ -75,6 +84,42 @@ class CloneCNASimulationResult:
     clone_tree: TreeNode
     genome: GenomeInitializationResult
     clone_states: dict[int, CloneCNAState]
+
+
+@dataclass(frozen=True)
+class CNARoundSummary:
+    """Mirror score and stage wall times for one complete candidate."""
+
+    round: int
+    unique_mirror_regions: int
+    clone_seconds: float
+    cell_seconds: float
+    mirror_seconds: float
+
+
+@dataclass(frozen=True)
+class CNARetrySummary:
+    """Acceptance details and scalar summaries of each completed round."""
+
+    mirror_retry: bool
+    max_cna_rounds: int
+    accepted_round: int
+    acceptance_reason: Literal["retry_disabled", "threshold_reached", "max_rounds_reached"]
+    rounds: tuple[CNARoundSummary, ...]
+
+
+@dataclass
+class CNASimulationResult:
+    """Both trees, the shared genome and the accepted CNA realization."""
+
+    clone_tree: TreeNode
+    full_tree: TreeNode
+    genome: GenomeInitializationResult
+    clone_states: dict[int, CloneCNAState]
+    cell_states: dict[int, CellCNAState]
+    effective_seed: int
+    mirrors: list[MirrorRow]
+    retry: CNARetrySummary
 
 
 def _effective_seed(requested_seed: int | None) -> int:
@@ -213,10 +258,15 @@ def _prepare_clone_tree(
     return root, metadata
 
 
+def _write_newick(root: TreeNode, path: Path) -> None:
+    # Preserve literal line breaks inside quoted labels and the native record terminator.
+    with path.open("x", encoding="utf-8", newline="") as handle:
+        handle.write(tree_to_newick(root) + linesep)
+
+
 def _write_clone_outputs(root: TreeNode, paths: OutputPaths) -> None:
     logger.info("Writing Newick tree to %s", paths.clone_tree_file)
-    with paths.clone_tree_file.open("x", encoding="utf-8") as handle:
-        handle.write(tree_to_newick(root) + "\n")
+    _write_newick(root, paths.clone_tree_file)
     logger.info("Writing clone counts to %s", paths.clone_nodes_file)
     write_clone_nodes(root, paths.clone_nodes_file)
     logger.info("Drawing clone tree PDF to %s", paths.clone_tree_pdf)
@@ -227,8 +277,7 @@ def _write_full_outputs(
     root: TreeNode, paths: OutputPaths, render_pdf: bool, label_mode: FullTreeLabelMode,
 ) -> None:
     logger.info("Writing full cell tree to %s", paths.full_tree_file)
-    with paths.full_tree_file.open("x", encoding="utf-8") as handle:
-        handle.write(tree_to_newick(root) + "\n")
+    _write_newick(root, paths.full_tree_file)
     logger.info("Writing full tree nodes to %s and observed cells to %s",
                 paths.full_tree_nodes_file, paths.observed_cells_file)
     write_full_tree_tables(root, paths.full_tree_nodes_file, paths.observed_cells_file)
@@ -236,6 +285,32 @@ def _write_full_outputs(
     if render_pdf:
         logger.info("Drawing full tree PDF to %s", paths.full_tree_pdf)
         draw_full_tree_to_pdf(root, paths.full_tree_pdf, label_mode=label_mode)
+
+
+def _prepare_full_tree(
+    clone_root: TreeNode, config: CellTreeConfig, seed: SeedSequence, metadata: dict,
+) -> TreeNode:
+    logger.info("Integrating local cell trees for %d clones", metadata["actual_clone_no"])
+    full_root, streams = _integrate_cell_trees(clone_root, config, seed)
+    nodes = list(iter_nodes(full_root))
+    full_depth = max(node.depth for node in nodes)
+    observed_count = sum(node.node_type == "observed_cell" for node in nodes)
+    metadata.update(
+        tree_integration_strategy="attach_local_trees_v1",
+        full_tree_node_no=len(nodes),
+        full_tree_depth=full_depth,
+        cell_ancestor_node_no=sum(node.node_type == "cell_ancestor" for node in nodes),
+        observed_cell_no=observed_count,
+        local_tree_seed_spawn_key=list(seed.spawn_key),
+        local_tree_seed_mapping=[
+            {"clone_id": clone_id, "spawn_key": list(key)}
+            for clone_id, key in streams.spawn_keys.items()
+        ],
+        local_tree_bit_generator=streams.bit_generator,
+    )
+    logger.info("Full cell tree has %d nodes, depth %d and %d observed cells",
+                len(nodes), full_depth, observed_count)
+    return full_root
 
 
 def _run_tree_simulation(
@@ -259,26 +334,7 @@ def _run_tree_simulation(
 
         full_root = None
         if isinstance(config, CellTreeSimulationConfig):
-            logger.info("Integrating local cell trees for %d clones", metadata["actual_clone_no"])
-            full_root, streams = _integrate_cell_trees(clone_root, config.cell_tree, local_seed)
-            nodes = list(iter_nodes(full_root))
-            full_depth = max(node.depth for node in nodes)
-            observed_count = sum(node.node_type == "observed_cell" for node in nodes)
-            metadata.update(
-                tree_integration_strategy="attach_local_trees_v1",
-                full_tree_node_no=len(nodes),
-                full_tree_depth=full_depth,
-                cell_ancestor_node_no=sum(node.node_type == "cell_ancestor" for node in nodes),
-                observed_cell_no=observed_count,
-                local_tree_seed_spawn_key=list(local_seed.spawn_key),
-                local_tree_seed_mapping=[
-                    {"clone_id": clone_id, "spawn_key": list(key)}
-                    for clone_id, key in streams.spawn_keys.items()
-                ],
-                local_tree_bit_generator=streams.bit_generator,
-            )
-            logger.info("Full cell tree has %d nodes, depth %d and %d observed cells",
-                        len(nodes), full_depth, observed_count)
+            full_root = _prepare_full_tree(clone_root, config.cell_tree, local_seed, metadata)
 
         _write_clone_outputs(clone_root, paths)
         if full_root is not None:
@@ -431,6 +487,166 @@ def simulate_clone_cna(config: CloneCNASimulationConfig) -> CloneCNASimulationRe
         return CloneCNASimulationResult(root, genome, states)
     except Exception:
         logger.exception("Clone CNA simulation failed")
+        raise
+    finally:
+        cleanup_logging()
+
+
+def _simulate_cna_rounds(
+    config: CNASimulationConfig, clone_root: TreeNode, full_root: TreeNode, clone_nodes: list[TreeNode],
+    genome: GenomeInitializationResult, effective_seed: int, clone_rng: Generator, cell_rng: Generator,
+) -> CNASimulationResult:
+    # Original acceptance rule: HCDSIM main.py:2542–2554, c0925e771d9075837b9521670b132e61d63071aa.
+    round_limit = _MIRROR_MAX_ROUNDS if config.mirror_retry else 1
+    rounds = []
+    for round_no in range(1, round_limit + 1):
+        logger.info("Starting CNA round %d of %d", round_no, round_limit)
+        stage = perf_counter()
+        clone_states = simulate_clone_cna_states(
+            clone_root, genome.layout, genome.normal_cn, genome.reference_heterozygous,
+            config.clone_cna, config.cna_state, clone_rng,
+        )
+        clone_seconds = perf_counter() - stage
+
+        stage = perf_counter()
+        cell_states = simulate_cell_cna_states(
+            full_root, clone_states, genome.layout, genome.reference_heterozygous,
+            config.cell_cna, config.cna_state, cell_rng,
+        )
+        cell_seconds = perf_counter() - stage
+
+        stage = perf_counter()
+        mirrors = find_mirrored_clones(genome.layout, clone_nodes, clone_states)
+        score = len({row[:3] for row in mirrors})
+        rounds.append(CNARoundSummary(round_no, score, clone_seconds, cell_seconds, perf_counter() - stage))
+        logger.info("CNA round %d produced %d distinct mirror regions across %d rows", round_no, score, len(mirrors))
+
+        if not config.mirror_retry:
+            reason = "retry_disabled"
+        elif score >= _MIRROR_THRESHOLD:
+            reason = "threshold_reached"
+        elif round_no == round_limit:
+            reason = "max_rounds_reached"
+        else:
+            del clone_states, cell_states, mirrors
+            continue
+
+        logger.info("Accepted CNA round %d (%s)", round_no, reason)
+        retry = CNARetrySummary(config.mirror_retry, round_limit, round_no, reason, tuple(rounds))
+        return CNASimulationResult(clone_root, full_root, genome, clone_states, cell_states, effective_seed, mirrors, retry)
+    raise RuntimeError("CNA simulation finished without an accepted round")
+
+
+def simulate_cna(config: CNASimulationConfig) -> CNASimulationResult:
+    """Simulate complete clone and cell CNA evolution and write the accepted run."""
+    config = CNASimulationConfig.model_validate(config.model_dump(mode="python", warnings=False))
+    started = perf_counter()
+    paths = initialize_clone_cna_output(config.output.outdir)
+    configure_logging(paths.log_file)
+    try:
+        paths.truth_dir.mkdir()
+        save_config(config, paths.config_file)
+        effective_seed = _effective_seed(config.random_seed)
+        logger.info("Starting complete CNA simulation. Effective seed: %d", effective_seed)
+        seeds = {
+            name: SeedSequence(effective_seed, spawn_key=(key,))
+            for name, key in (("topology", 0), ("local_tree", 2), ("genome", 3), ("clone_cna", 4), ("cell_cna", 5))
+        }
+        stage = perf_counter()
+        clone_root, metadata = _prepare_clone_tree(
+            config.clone_tree, np.random.default_rng(seeds["topology"]), config.random_seed, effective_seed,
+        )
+        clone_nodes = _validate_clone_cna_tree(clone_root)
+        timings = {"clone_tree": perf_counter() - stage}
+
+        stage = perf_counter()
+        full_root = _prepare_full_tree(clone_root, config.cell_tree, seeds["local_tree"], metadata)
+        full_nodes = list(iter_nodes(full_root))
+        local_nodes = [node for node in full_nodes if node.node_type != "clone_founder"]
+        observed = sorted((node for node in local_nodes if node.node_type == "observed_cell"), key=lambda node: node.id)
+        ancestors = [node for node in local_nodes if node.node_type == "cell_ancestor"]
+        _validate_observed_columns(observed)
+        timings["full_tree"] = perf_counter() - stage
+
+        stage = perf_counter()
+        genome, genome_metadata = initialize_genome_data(config, paths, np.random.default_rng(seeds["genome"]))
+        _check_clone_cna_parameters(config.clone_cna, config.cna_state, len(genome.layout.chromosomes))
+        timings["genome"] = perf_counter() - stage
+
+        clone_rng = np.random.default_rng(seeds["clone_cna"])
+        cell_rng = np.random.default_rng(seeds["cell_cna"])
+        result = _simulate_cna_rounds(config, clone_root, full_root, clone_nodes, genome, effective_seed, clone_rng, cell_rng)
+        if (result.clone_states.keys() != {node.id for node in clone_nodes}
+                or result.cell_states.keys() != {node.id for node in local_nodes}):
+            raise RuntimeError("CNA state IDs do not match the integrated founder and local node IDs")
+
+        stage = perf_counter()
+        _write_clone_outputs(clone_root, paths)
+        _write_full_outputs(full_root, paths, config.render_full_tree_pdf, config.full_tree_label_mode)
+        timings["tree_output"] = perf_counter() - stage
+        stage = perf_counter()
+        logger.info("Writing accepted CNA profiles and truth to %s", paths.root)
+        artifacts = {
+            **genome_metadata.pop("artifacts"),
+            "clone_tree": str(paths.clone_tree_file),
+            "clone_nodes": str(paths.clone_nodes_file),
+            "clone_tree_pdf": str(paths.clone_tree_pdf),
+            "full_tree": str(paths.full_tree_file),
+            "full_tree_nodes": str(paths.full_tree_nodes_file),
+            "observed_cells": str(paths.observed_cells_file),
+        }
+        if config.render_full_tree_pdf:
+            artifacts["full_tree_pdf"] = str(paths.full_tree_pdf)
+        artifacts.update(write_clone_profiles(paths.profile_dir, genome.layout, clone_nodes, result.clone_states,
+                                              result.mirrors))
+        artifacts.update(write_cell_profiles(paths.profile_dir, genome.layout, observed, local_nodes, result.cell_states))
+        full_changes = paths.truth_dir / "full_tree_changes.csv"
+        write_full_tree_changes(full_changes, full_nodes, result.clone_states, result.cell_states)
+        artifacts["full_tree_changes"] = str(full_changes)
+
+        ancestor_shape = None
+        if config.write_ancestor_cn:
+            array_path = paths.truth_dir / "ancestor_cn.npy"
+            nodes_path = paths.truth_dir / "ancestor_nodes.csv"
+            ancestor_shape = write_ancestor_cn(array_path, nodes_path, ancestors, result.cell_states, genome.layout.n_bins)
+            artifacts.update(ancestor_cn=str(array_path), ancestor_nodes=str(nodes_path))
+        timings["cna_output"] = perf_counter() - stage
+
+        wgd = None
+        if config.clone_cna.wgd:
+            node = clone_root.children[0]
+            wgd = {"clone_id": node.id, "clone_name": node.name, "cn": result.clone_states[node.id].cn[0].tolist()}
+        metadata.update(
+            asdict(result.retry),
+            run_mode="simulate",
+            source_tree_path=str(config.clone_tree.tree_newick.resolve()) if config.clone_tree.tree_newick else None,
+            topology_rng_used=config.clone_tree.tree_newick is None,
+            genome=genome_metadata,
+            clone_cna=config.clone_cna.model_dump(mode="json"),
+            cell_cna=config.cell_cna.model_dump(mode="json"),
+            wgd_enabled=config.clone_cna.wgd,
+            initial_wgd=wgd,
+            mirror_threshold=_MIRROR_THRESHOLD,
+            completed_rounds=len(result.retry.rounds),
+            mirrored_rows=len(result.mirrors),
+            unique_mirrored_regions=result.retry.rounds[-1].unique_mirror_regions,
+            ancestor_cn_requested=config.write_ancestor_cn,
+            ancestor_cn_written=ancestor_shape is not None,
+            ancestor_cn_shape=ancestor_shape,
+            full_tree_pdf_written=config.render_full_tree_pdf,
+            full_tree_label_mode=config.full_tree_label_mode,
+            clone_cna_bit_generator=type(clone_rng.bit_generator).__name__,
+            cell_cna_bit_generator=type(cell_rng.bit_generator).__name__,
+            artifacts=artifacts,
+            stage_seconds=timings,
+            elapsed_seconds=perf_counter() - started,
+        )
+        metadata.update({f"{name}_seed_spawn_key": list(seed.spawn_key) for name, seed in seeds.items()})
+        logger.info("Writing success metadata to %s", paths.metadata_file)
+        _write_success_metadata(paths.metadata_file, metadata)
+        return result
+    except Exception:
+        logger.exception("Complete CNA simulation failed")
         raise
     finally:
         cleanup_logging()

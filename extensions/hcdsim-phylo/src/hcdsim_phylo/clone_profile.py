@@ -20,6 +20,27 @@ MIRROR_COLUMNS = (*COORDINATE_COLUMNS, "Clone1", "Clone2", "Clone1_CNA", "Clone2
 MirrorRow = tuple[str, int, int, str, str, str, str]
 
 
+def _write_cn_matrices(
+    layout: GenomeLayout, nodes: Sequence[TreeNode], states: dict[int, CloneCNAState],
+    combined, maternal, paternal, *, clone_columns: bool,
+) -> None:
+    names = [node.name for node in nodes]
+    matrices = [states[node.id].cn for node in nodes]
+    combined.writerow((*COORDINATE_COLUMNS, *names))
+    if clone_columns:
+        maternal.writerow(("", *(f"{name}_maternal_cnas" for name in names)))
+        paternal.writerow(("", *(f"{name}_paternal_cnas" for name in names)))
+    else:
+        maternal.writerow(("", *names))
+        paternal.writerow(("", *names))
+    for record in layout.bins:
+        row = [cn[record.bin_id] for cn in matrices]
+        interval = f"{record.chromosome}:{record.start}-{record.end}"
+        combined.writerow((record.chromosome, record.start, record.end, *(f"{m}|{p}" for m, p in row)))
+        maternal.writerow((interval, *(m for m, _ in row)))
+        paternal.writerow((interval, *(p for _, p in row)))
+
+
 def find_mirrored_clones(
     layout: GenomeLayout, nodes: Sequence[TreeNode], states: dict[int, CloneCNAState],
 ) -> list[MirrorRow]:
@@ -66,22 +87,12 @@ def write_clone_profiles(
         "clone_changes": directory / "clone_changes.csv",
         "mirrored_subclonal_cnas": directory / "mirrored_subclonal_cnas.csv",
     }
-    names = [node.name for node in nodes]
-    matrices = [states[node.id].cn for node in nodes]
     with ExitStack() as stack:
         combined, maternal, paternal, changes, mirror = [
             csv.writer(stack.enter_context(path.open("x", encoding="utf-8", newline="")))
             for path in files.values()
         ]
-        combined.writerow((*COORDINATE_COLUMNS, *names))
-        maternal.writerow(("", *(f"{name}_maternal_cnas" for name in names)))
-        paternal.writerow(("", *(f"{name}_paternal_cnas" for name in names)))
-        for record in layout.bins:
-            row = [cn[record.bin_id] for cn in matrices]
-            interval = f"{record.chromosome}:{record.start}-{record.end}"
-            combined.writerow((record.chromosome, record.start, record.end, *(f"{m}|{p}" for m, p in row)))
-            maternal.writerow((interval, *(m for m, _ in row)))
-            paternal.writerow((interval, *(p for _, p in row)))
+        _write_cn_matrices(layout, nodes, states, combined, maternal, paternal, clone_columns=True)
         changes.writerow(CHANGE_COLUMNS)
         for node in nodes:
             changes.writerows(states[node.id].changes)

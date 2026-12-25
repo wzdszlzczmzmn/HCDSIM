@@ -5,7 +5,7 @@ from pydantic import Field, model_validator
 from .base import BaseConfig
 from .cell_tree import CellTreeConfig
 from .clone_tree import CloneTreeConfig
-from .cna_event import CNAEventConfig
+from .cna_event import CellCNAEventConfig, CNAEventConfig
 from .cna_state import CNAStateConfig
 from .genome import GenomeConfig
 from .output import OutputConfig
@@ -71,3 +71,14 @@ class CloneCNASimulationConfig(BaseConfig):
     def _validate_clone_cna_parameters(self) -> "CloneCNASimulationConfig":
         _check_clone_cna_parameters(self.clone_cna, self.cna_state, len(self.genome.chromosomes))
         return self
+
+
+class CNASimulationConfig(CloneCNASimulationConfig):
+    """Inputs for clone and cell CNA evolution on one shared tree and genome."""
+
+    cell_tree: CellTreeConfig = Field(default_factory=CellTreeConfig)
+    cell_cna: CellCNAEventConfig = Field(default_factory=CellCNAEventConfig)
+    mirror_retry: bool = Field(default=True, strict=True)
+    write_ancestor_cn: bool = Field(default=True, strict=True)
+    render_full_tree_pdf: bool = Field(default=False, strict=True)
+    full_tree_label_mode: FullTreeLabelMode = Field(default=DEFAULT_FULL_TREE_LABEL_MODE)

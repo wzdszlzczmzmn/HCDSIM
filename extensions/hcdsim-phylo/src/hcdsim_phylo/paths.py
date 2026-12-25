@@ -77,6 +77,10 @@ class CloneCNAOutputPaths(OutputPaths):
     genome_dir: Path
     profile_dir: Path
 
+    @property
+    def truth_dir(self) -> Path:
+        return self.root / "truth"
+
 
 def _initialize_root(outdir: Path) -> Path:
     root = outdir.resolve()
