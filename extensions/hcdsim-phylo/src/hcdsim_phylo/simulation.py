@@ -569,7 +569,16 @@ def simulate_cna(config: CNASimulationConfig) -> CNASimulationResult:
         timings["full_tree"] = perf_counter() - stage
 
         stage = perf_counter()
-        genome, genome_metadata = initialize_genome_data(config, paths, np.random.default_rng(seeds["genome"]))
+        logger.info("Reference haplotype FASTA persistence requested: %s", config.write_haplotype_fasta)
+        genome, genome_metadata = initialize_genome_data(
+            config, paths, np.random.default_rng(seeds["genome"]),
+            write_haplotype_fasta=config.write_haplotype_fasta,
+        )
+        haplotype_fasta_written = genome.maternal_fasta is not None and genome.paternal_fasta is not None
+        if haplotype_fasta_written:
+            logger.info("Wrote reference haplotype FASTAs to %s and %s", genome.maternal_fasta, genome.paternal_fasta)
+        else:
+            logger.info("Reference haplotype generation complete with FASTA persistence disabled")
         _check_clone_cna_parameters(config.clone_cna, config.cna_state, len(genome.layout.chromosomes))
         timings["genome"] = perf_counter() - stage
 
@@ -630,6 +639,8 @@ def simulate_cna(config: CNASimulationConfig) -> CNASimulationResult:
             completed_rounds=len(result.retry.rounds),
             mirrored_rows=len(result.mirrors),
             unique_mirrored_regions=result.retry.rounds[-1].unique_mirror_regions,
+            haplotype_fasta_requested=config.write_haplotype_fasta,
+            haplotype_fasta_written=haplotype_fasta_written,
             ancestor_cn_requested=config.write_ancestor_cn,
             ancestor_cn_written=ancestor_shape is not None,
             ancestor_cn_shape=ancestor_shape,

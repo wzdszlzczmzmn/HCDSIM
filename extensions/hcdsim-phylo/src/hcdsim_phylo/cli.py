@@ -227,6 +227,10 @@ def main() -> None:
         "--no-ancestor-cn", dest="write_ancestor_cn", action="store_false",
         help="Omit the ancestor NPY and mapping CSV",
     )
+    simulate.add_argument(
+        "--write-haplotype-fasta", action="store_true",
+        help="Save both reference haplotypes as FASTA (off by default). SNP phases are always saved.",
+    )
 
     arguments = vars(parser.parse_args())
     command = arguments.pop("command")
@@ -244,6 +248,7 @@ def main() -> None:
         settings["output"] = {"outdir": arguments.pop("outdir")}
     for field in (
         "random_seed", "render_full_tree_pdf", "full_tree_label_mode", "mirror_retry", "write_ancestor_cn",
+        "write_haplotype_fasta",
     ):
         if field in arguments:
             settings[field] = arguments.pop(field)

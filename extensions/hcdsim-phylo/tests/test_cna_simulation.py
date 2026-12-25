@@ -7,6 +7,7 @@ import random
 import subprocess
 import sys
 import weakref
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -20,10 +21,12 @@ from hcdsim_phylo.config import (
     CNASimulationConfig,
     GenomeInitializationConfig,
 )
+from hcdsim_phylo.genome import initialization
 from hcdsim_phylo.tree.clone_tree import iter_nodes
 from hcdsim_phylo.truth import write_ancestor_cn
 
 _SCIENCE = {".csv", ".fasta", ".newick", ".npy"}
+_HAPLOTYPE_FILES = {"genome/reference_maternal.fasta", "genome/reference_paternal.fasta"}
 
 
 @pytest.fixture
@@ -90,9 +93,9 @@ def test_controlled_rounds_release_candidates_and_write_final(config, monkeypatc
     def wrap_setup(name):
         original = getattr(simulation, name)
 
-        def run(*args):
+        def run(*args, **kwargs):
             calls.append(name)
-            return original(*args)
+            return original(*args, **kwargs)
 
         monkeypatch.setattr(simulation, name, run)
 
@@ -216,6 +219,7 @@ def test_cli_api_seedless_replay_and_historical_common_outputs(config, tmp_path)
     config.render_full_tree_pdf = True
     config.full_tree_label_mode = "none"
     config.write_ancestor_cn = False
+    config.write_haplotype_fasta = True
     config.random_seed = None
     config.mirror_retry = False
     api = simulation.simulate_cna(config)
@@ -230,7 +234,7 @@ def test_cli_api_seedless_replay_and_historical_common_outputs(config, tmp_path)
         "--clone-chrom-arm-rate", "0.6", "--clone-weights", "1", "--clone-lambdas", "3", "--clone-wgd",
         "--clone-max-ploidy", "7", "--cell-cna-prob", "0.5", "--cell-del-prob", "0.9", "--cell-cna-copy-param", "0.8",
         "--cell-weights", "1", "--cell-lambdas", "2", "--no-mirror-retry", "--no-ancestor-cn",
-        "--render-full-tree-pdf", "--full-tree-label-mode", "none",
+        "--render-full-tree-pdf", "--full-tree-label-mode", "none", "--write-haplotype-fasta",
     ], capture_output=True, check=False)
     assert call.returncode == 0, call.stderr
     expected = _science_files(config.output.outdir)
@@ -241,6 +245,9 @@ def test_cli_api_seedless_replay_and_historical_common_outputs(config, tmp_path)
     cli_config = json.loads((cli_path / "config.json").read_text(encoding="utf-8"))
     assert request["random_seed"] is None and _metadata(config.output.outdir)["effective_random_seed"] == api.effective_seed
     assert {**cli_config, "output": request["output"], "random_seed": None} == request
+    assert cli_config["write_haplotype_fasta"] is True
+    assert _HAPLOTYPE_FILES <= expected.keys()
+    assert _metadata(cli_path)["haplotype_fasta_written"] is True
 
     for command, model, run in [
         ("clone-cna", CloneCNASimulationConfig, simulation.simulate_clone_cna),
@@ -308,6 +315,7 @@ def test_event_and_output_options_preserve_rng_isolation(config, monkeypatch):
 def test_static_validation_and_independent_defaults(config):
     defaults = CNASimulationConfig(genome=config.genome)
     assert defaults.mirror_retry and defaults.write_ancestor_cn and not defaults.render_full_tree_pdf
+    assert defaults.write_haplotype_fasta is False
     assert defaults.clone_cna.weights == defaults.cell_cna.weights
     assert defaults.clone_cna.lambdas is not defaults.cell_cna.lambdas
     defaults.clone_cna.weights[0] = -1
@@ -317,6 +325,7 @@ def test_static_validation_and_independent_defaults(config):
         ({"clone_cna": {"wgd": True, "max_ploidy": 7}, "cna_state": {"max_cna_value": 5}}, "WGD"),
         ({"cell_cna": {"weights": [-1]}}, "weights"),
         ({"write_ancestor_cn": 1}, "write_ancestor_cn"),
+        ({"write_haplotype_fasta": 1}, "write_haplotype_fasta"),
     ]:
         with pytest.raises(ValidationError, match=message):
             simulation.simulate_cna(config.model_copy(update=update))
@@ -423,6 +432,8 @@ def test_cli_external_newick_and_input_failure(config, tmp_path):
     valid = subprocess.run(command, capture_output=True, check=False)
     assert valid.returncode == 0, valid.stderr
     assert _metadata(outdir)["tree_source"] == "newick"
+    assert _metadata(outdir)["haplotype_fasta_written"] is False
+    assert not any((outdir / name).exists() for name in _HAPLOTYPE_FILES)
     assert replay_simulation(outdir)["founders"] == 3
     blocked = subprocess.run(command, capture_output=True, check=False)
     assert blocked.returncode != 0 and b"not empty" in blocked.stderr
@@ -438,3 +449,147 @@ def test_replay_rejects_corrupt_persisted_truth(config):
     np.save(path, array, allow_pickle=False)
     with pytest.raises(AssertionError):
         replay_simulation(config.output.outdir)
+
+
+@pytest.mark.parametrize("snp_source", ["random", "external"])
+def test_haplotype_fasta_switch_preserves_genome_and_cna(config, tmp_path, monkeypatch, snp_source):
+    if snp_source == "external":
+        candidates = tmp_path / "snps.tsv"
+        candidates.write_bytes(b"a\t1\tC\tT\nb\t20\tA\tG\na\t507\tA\tC\n")
+        config.genome.snp_list = candidates
+    # WGD changes clone CN while symmetrical clone profiles force a real four-round run.
+    config.clone_cna.wgd = True
+    config.clone_cna.max_ploidy = 6
+    config.clone_cna.cna_prob = config.clone_cna.chrom_cna_no = config.clone_cna.loh_cna_no = 0
+
+    rng_states, sequences, opened, writes = [], [], [], []
+    init_genome = simulation.initialize_genome_data
+    build_haplotypes = initialization.build_haplotypes
+    write_fasta = initialization.write_fasta_record
+    open_path = Path.open
+
+    def capture_genome(settings, paths, rng, **kwargs):
+        before = copy.deepcopy(rng.bit_generator.state)
+        result = init_genome(settings, paths, rng, **kwargs)
+        rng_states.append((before, copy.deepcopy(rng.bit_generator.state)))
+        return result
+
+    def capture_sequences(maternal, candidates, chromosome, *args):
+        paternal, counts = build_haplotypes(maternal, candidates, chromosome, *args)
+        sequences.append((chromosome.name, bytes(maternal), bytes(paternal), counts))
+        return paternal, counts
+
+    def capture_open(path, mode="r", *args, **kwargs):
+        if path.parent.name == "genome" and path.name.startswith("reference_"):
+            opened.append((path, mode))
+        return open_path(path, mode, *args, **kwargs)
+
+    def capture_write(handle, name, sequence):
+        writes.append((Path(handle.name).name, name))
+        write_fasta(handle, name, sequence)
+
+    monkeypatch.setattr(simulation, "initialize_genome_data", capture_genome)
+    monkeypatch.setattr(initialization, "build_haplotypes", capture_sequences)
+    monkeypatch.setattr(initialization, "write_fasta_record", capture_write)
+    monkeypatch.setattr(Path, "open", capture_open)
+
+    off = simulation.simulate_cna(config)
+    assert off.genome.maternal_fasta is None and off.genome.paternal_fasta is None
+    assert opened == writes == []
+    offdir = config.output.outdir
+
+    ondir = tmp_path / "with-fasta"
+    on = simulation.simulate_cna(_rerun(config, ondir.name, write_haplotype_fasta=True))
+    assert on.genome.maternal_fasta == ondir / "genome/reference_maternal.fasta"
+    assert on.genome.paternal_fasta == ondir / "genome/reference_paternal.fasta"
+    assert opened == [(on.genome.maternal_fasta, "xb"), (on.genome.paternal_fasta, "xb")]
+    assert writes == [
+        (filename, chromosome)
+        for chromosome in config.genome.chromosomes
+        for filename in ("reference_maternal.fasta", "reference_paternal.fasta")
+    ]
+    assert len(sequences) == 4 and sequences[:2] == sequences[2:]
+    assert len(rng_states) == 2 and rng_states[0] == rng_states[1]
+    assert rng_states[0][0] != rng_states[0][1]
+
+    offmeta, onmeta = _metadata(offdir), _metadata(ondir)
+    for root, metadata, enabled in ((offdir, offmeta, False), (ondir, onmeta, True)):
+        request = json.loads((root / "config.json").read_text(encoding="utf-8"))
+        assert request["write_haplotype_fasta"] is enabled
+        assert metadata["haplotype_fasta_requested"] is enabled
+        assert metadata["haplotype_fasta_written"] is enabled
+        paths = metadata["artifacts"]
+        for side in ("maternal", "paternal"):
+            name = f"{side}_fasta"
+            if enabled:
+                path = root / f"genome/reference_{side}.fasta"
+                assert paths[name] == str(path) and path.stat().st_size > 0
+            else:
+                assert name not in paths
+    assert offmeta["genome"] == onmeta["genome"]
+    assert offmeta["genome"]["snp_source"] == snp_source
+    assert offmeta["genome"]["snp_totals"]["actual_heterozygous_site_count"] > 0
+    assert off.genome.layout == on.genome.layout
+    np.testing.assert_array_equal(off.genome.reference_heterozygous, on.genome.reference_heterozygous)
+    np.testing.assert_array_equal(off.genome.normal_cn, on.genome.normal_cn)
+    for left, right in ((off.clone_states, on.clone_states), (off.cell_states, on.cell_states)):
+        assert left.keys() == right.keys() and any(state.changes for state in left.values())
+        for node_id, state in left.items():
+            other = right[node_id]
+            np.testing.assert_array_equal(state.cn, other.cn)
+            assert state.cna_status == other.cna_status and state.changes == other.changes
+    assert off.effective_seed == on.effective_seed == 42
+    assert off.retry.accepted_round == on.retry.accepted_round == 4
+    assert off.retry.acceptance_reason == on.retry.acceptance_reason == "max_rounds_reached"
+    assert [entry.unique_mirror_regions for entry in off.retry.rounds] == [
+        entry.unique_mirror_regions for entry in on.retry.rounds
+    ]
+    assert off.mirrors == on.mirrors
+
+    off_science, on_science = _science_files(offdir), _science_files(ondir)
+    assert on_science.keys() - off_science.keys() == _HAPLOTYPE_FILES
+    assert off_science == {path: content for path, content in on_science.items() if path not in _HAPLOTYPE_FILES}
+    assert replay_simulation(offdir) == replay_simulation(ondir)
+
+
+@pytest.mark.parametrize("write_fasta", [False, True])
+def test_haplotype_failure_closes_reference_and_output_files(config, monkeypatch, write_fasta):
+    config.write_haplotype_fasta = write_fasta
+    expected_paths = {"input.fa", "snp_phases.csv"}
+    if write_fasta:
+        expected_paths.update(("reference_maternal.fasta", "reference_paternal.fasta"))
+    open_path = Path.open
+    file_handles = {}
+
+    def capture_open(path, *args, **kwargs):
+        handle = open_path(path, *args, **kwargs)
+        if path.name in expected_paths:
+            file_handles[path.name] = handle
+        return handle
+
+    monkeypatch.setattr(Path, "open", capture_open)
+
+    if write_fasta:
+        original_write = initialization.write_fasta_record
+
+        def fail_paternal_write(handle, name, sequence):
+            if Path(handle.name).name == "reference_paternal.fasta":
+                raise OSError("injected FASTA write failure")
+            original_write(handle, name, sequence)
+
+        monkeypatch.setattr(initialization, "write_fasta_record", fail_paternal_write)
+    else:
+        original_build = initialization.build_haplotypes
+
+        def fail_after_build(*args):
+            original_build(*args)
+            raise OSError("injected haplotype generation failure")
+
+        monkeypatch.setattr(initialization, "build_haplotypes", fail_after_build)
+
+    with pytest.raises(OSError, match="injected"):
+        simulation.simulate_cna(config)
+    assert file_handles.keys() == expected_paths
+    assert all(handle.closed for handle in file_handles.values())
+    assert not (config.output.outdir / "metadata.json").exists()
+    assert not any(isinstance(handler, logging.FileHandler) for handler in logging.getLogger("hcdsim_phylo").handlers)

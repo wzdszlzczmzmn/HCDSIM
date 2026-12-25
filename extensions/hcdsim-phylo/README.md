@@ -363,6 +363,14 @@ if the score is below three. Use `--no-mirror-retry` to accept the first
 round and still write its mirror table. Metadata records the effective
 seed, per-round scores, accepted round and acceptance reason.
 
+Complete simulation builds the reference haplotypes and saves SNP phases
+and bin heterozygosity on every run. Add `--write-haplotype-fasta` to save
+`genome/reference_maternal.fasta` and `genome/reference_paternal.fasta`.
+For Python runs, set `write_haplotype_fasta=True` in `CNASimulationConfig`.
+With the default setting, `result.genome.maternal_fasta` and
+`result.genome.paternal_fasta` are both `None`. The `genome-init` and
+`clone-cna` commands still save both FASTAs by default.
+
 ```python
 from hcdsim_phylo.config import (
     CellCNAEventConfig, CloneTreeConfig, CNAEventConfig, CNASimulationConfig, GenomeConfig, OutputConfig,

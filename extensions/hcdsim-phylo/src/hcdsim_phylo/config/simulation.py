@@ -80,5 +80,6 @@ class CNASimulationConfig(CloneCNASimulationConfig):
     cell_cna: CellCNAEventConfig = Field(default_factory=CellCNAEventConfig)
     mirror_retry: bool = Field(default=True, strict=True)
     write_ancestor_cn: bool = Field(default=True, strict=True)
+    write_haplotype_fasta: bool = Field(default=False, strict=True)
     render_full_tree_pdf: bool = Field(default=False, strict=True)
     full_tree_label_mode: FullTreeLabelMode = Field(default=DEFAULT_FULL_TREE_LABEL_MODE)

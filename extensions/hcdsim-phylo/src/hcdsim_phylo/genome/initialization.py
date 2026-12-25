@@ -2,6 +2,7 @@
 
 import csv
 import logging
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -21,17 +22,17 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class GenomeInitializationResult:
-    """The shared layout, reference heterozygosity, normal CN and haplotype files."""
+    """The shared layout, reference heterozygosity, normal CN and optional FASTA paths."""
 
     layout: GenomeLayout
     reference_heterozygous: np.ndarray
     normal_cn: np.ndarray
-    maternal_fasta: Path
-    paternal_fasta: Path
+    maternal_fasta: Path | None
+    paternal_fasta: Path | None
     snp_phases_file: Path
 
 
-def _write_reference_haplotypes(
+def _prepare_reference_haplotypes(
     handle: BinaryIO,
     ref_path: Path,
     records: dict[str, FastaRecord],
@@ -41,17 +42,23 @@ def _write_reference_haplotypes(
     rng: Generator,
     reference_heterozygous: np.ndarray,
     external: dict[str, dict[int, tuple[int, int]]] | None,
-) -> tuple[Path, Path, Path, list[dict]]:
-    maternal_path = paths.genome_dir / "reference_maternal.fasta"
-    paternal_path = paths.genome_dir / "reference_paternal.fasta"
+    *,
+    write_haplotype_fasta: bool,
+) -> tuple[Path | None, Path | None, Path, list[dict]]:
+    maternal_path = paternal_path = None
     phases_path = paths.genome_dir / "snp_phases.csv"
     genome = config.genome
     summaries = []
-    with (
-        maternal_path.open("xb") as maternal_file,
-        paternal_path.open("xb") as paternal_file,
-        phases_path.open("x", encoding="utf-8", newline="") as phases_file,
-    ):
+    with ExitStack() as stack:
+        fasta_files = None
+        if write_haplotype_fasta:
+            maternal_path = paths.genome_dir / "reference_maternal.fasta"
+            paternal_path = paths.genome_dir / "reference_paternal.fasta"
+            fasta_files = (
+                stack.enter_context(maternal_path.open("xb")),
+                stack.enter_context(paternal_path.open("xb")),
+            )
+        phases_file = stack.enter_context(phases_path.open("x", encoding="utf-8", newline=""))
         phases = csv.writer(phases_file, lineterminator="\n")
         phases.writerow(("chromosome", "position", "maternal", "paternal", "phase"))
         for chrom in layout.chromosomes:
@@ -65,8 +72,10 @@ def _write_reference_haplotypes(
                 maternal, candidates, chrom, genome.bin_size, genome.heho_ratio,
                 rng, reference_heterozygous, phases.writerow,
             )
-            write_fasta_record(maternal_file, chrom.name, maternal)
-            write_fasta_record(paternal_file, chrom.name, paternal)
+            if fasta_files is not None:
+                maternal_file, paternal_file = fasta_files
+                write_fasta_record(maternal_file, chrom.name, maternal)
+                write_fasta_record(paternal_file, chrom.name, paternal)
             del maternal, paternal
 
             snp_stats = asdict(counts)
@@ -111,8 +120,10 @@ def initialize_genome_data(
     config: GenomeInitializationConfig | CloneCNASimulationConfig,
     paths: GenomeOutputPaths | CloneCNAOutputPaths,
     rng: Generator,
+    *,
+    write_haplotype_fasta: bool = True,
 ) -> tuple[GenomeInitializationResult, dict[str, object]]:
-    """Build genome data with an explicit RNG and pre-created output directories."""
+    """Build genome data and phases with an explicit RNG and optionally save both FASTAs."""
     genome = config.genome
     ref_path = genome.ref_genome.resolve()
     snp_path = None if genome.snp_list is None else genome.snp_list.resolve()
@@ -125,8 +136,9 @@ def initialize_genome_data(
                 snp_path, {chrom.name: chrom.length for chrom in layout.chromosomes},
             )
         heterozygous = np.zeros(layout.n_bins, dtype=np.bool_)
-        maternal_path, paternal_path, phases_path, summaries = _write_reference_haplotypes(
+        maternal_path, paternal_path, phases_path, summaries = _prepare_reference_haplotypes(
             handle, ref_path, records, layout, config, paths, rng, heterozygous, external,
+            write_haplotype_fasta=write_haplotype_fasta,
         )
 
     cn = initialize_normal_cn(layout.n_bins)
@@ -142,6 +154,9 @@ def initialize_genome_data(
     heterozygous.setflags(write=False)
 
     result = GenomeInitializationResult(layout, heterozygous, cn, maternal_path, paternal_path, phases_path)
+    fasta_artifacts = {}
+    if maternal_path is not None and paternal_path is not None:
+        fasta_artifacts = {"maternal_fasta": str(maternal_path), "paternal_fasta": str(paternal_path)}
     metadata = {
         "reference_fasta_path": str(ref_path),
         "reference_fasta_sha256": ref_digest,
@@ -164,7 +179,7 @@ def initialize_genome_data(
         },
         "artifacts": {
             "chromosomes": str(chromosomes_path), "bins": str(bins_path),
-            "maternal_fasta": str(maternal_path), "paternal_fasta": str(paternal_path),
+            **fasta_artifacts,
             "snp_phases": str(phases_path), "normal_cn": str(cn_path),
             "config": str(paths.config_file), "log": str(paths.log_file),
         },
