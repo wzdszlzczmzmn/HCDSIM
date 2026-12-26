@@ -16,6 +16,17 @@ from matplotlib.text import Text
 
 from .clone_tree import TreeNode, iter_nodes
 
+# Keep renderer-inserted line breaks separate from control characters in names.
+_PDF_CONTROL_ESCAPES = {
+    code: f"\\x{code:02x}" for code in (*range(0x20), *range(0x7F, 0xA0))
+}
+_PDF_CONTROL_ESCAPES.update(str.maketrans({"\t": r"\t", "\n": r"\n", "\r": r"\r"}))
+
+
+def _pdf_label(name: str) -> str:
+    """Escape control characters in a name for display in a PDF."""
+    return name.translate(_PDF_CONTROL_ESCAPES)
+
 
 def _fallback_font_families(labels: Iterable[str]) -> list[str]:
     if all(label.isascii() for label in labels):
@@ -57,7 +68,8 @@ def draw_tree_to_pdf(root: TreeNode, path: Path, *, show_cell_counts: bool = Tru
     labels = {}
     for node in iter_nodes(root):
         graph.add_node(node.name)
-        labels[node.name] = f"{node.name}\n({node.cell_no} cells)" if show_cell_counts else node.name
+        label = _pdf_label(node.name)
+        labels[node.name] = f"{label}\n({node.cell_no} cells)" if show_cell_counts else label
         graph.add_edges_from((node.name, child.name) for child in node.children)
 
     positions = draw_tree(root)

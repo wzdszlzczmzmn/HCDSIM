@@ -4,6 +4,7 @@ from pathlib import Path
 from . import __version__
 from .config import (
     CellCNAEventConfig,
+    CellCNAPlotConfig,
     CellTreeSimulationConfig,
     CloneCNASimulationConfig,
     CNAEventConfig,
@@ -13,6 +14,7 @@ from .config import (
     SimulationConfig,
 )
 from .config.simulation import DEFAULT_FULL_TREE_LABEL_MODE, FULL_TREE_LABEL_MODES
+from .config.visualization import CELL_ORDERS, PLOT_FORMATS, PLOT_MODES
 
 
 def _parse_clone_proportion(item: str) -> tuple[str, float]:
@@ -156,6 +158,35 @@ def _add_cell_tree_options(parser: argparse.ArgumentParser) -> None:
         help=f"Node labels for the optional full tree PDF (default: {DEFAULT_FULL_TREE_LABEL_MODE})",
     )
 
+
+def _add_plot_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--input-dir", type=Path, required=True, help="Completed simulate output directory")
+    parser.add_argument("--outdir", type=Path, help="Output directory (default: input-dir/visualization)")
+    parser.add_argument("--mode", choices=PLOT_MODES, help="Heatmaps to write (default: both)")
+    parser.add_argument("--cell-order", choices=CELL_ORDERS,
+                        help="Order within each true clone: local-tree DFS (default) or matrix column order")
+    parser.add_argument("--chromosomes", nargs="+", help="Exact names to include, shown in original bin order")
+    parser.add_argument("--format", choices=PLOT_FORMATS, help="Image format (default: png)")
+    parser.add_argument("--dpi", type=int, help="Raster resolution (default: 300)")
+    parser.add_argument("--fig-width", type=float, help="Total figure width in inches (default: 18)")
+    parser.add_argument("--fig-height", type=float, help="Total figure height in inches (default: automatic)")
+
+
+def _run_plot_command(parser: argparse.ArgumentParser, arguments: dict) -> None:
+    from .cell_cna_visualization import plot_cell_cna
+
+    try:
+        result = plot_cell_cna(CellCNAPlotConfig.model_validate(arguments))
+    except (OSError, ValueError, ArithmeticError, RuntimeError) as exc:
+        parser.error(str(exc))
+    except MemoryError:
+        parser.error("Not enough memory to render the heatmap; reduce DPI or select fewer chromosomes")
+    print(f"{result.n_cells} cells, {result.n_bins} bins, {result.cell_order} order, {result.format.upper()}")
+    for path in (result.total_heatmap, result.haplotype_heatmap, result.order_file):
+        if path is not None:
+            print(path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="hcdsim-phylo",
@@ -231,6 +262,14 @@ def main() -> None:
         "--write-haplotype-fasta", action="store_true",
         help="Save both reference haplotypes as FASTA (off by default). SNP phases are always saved.",
     )
+    plot = commands.add_parser(
+        "plot-cell-cna", help="Plot observed-cell CNA profiles from an existing simulation",
+        description="Plot absolute CN with true clone groups. Existing files are protected. "
+                    "Whole-genome images can hide short CNA segments at the chosen resolution. "
+                    "Copy numbers above 10 share a labeled high-CN color.",
+        argument_default=argparse.SUPPRESS,
+    )
+    _add_plot_options(plot)
 
     arguments = vars(parser.parse_args())
     command = arguments.pop("command")
@@ -238,6 +277,9 @@ def main() -> None:
         return
     if command == "genome-init":
         _run_genome_command(genome_init, arguments)
+        return
+    if command == "plot-cell-cna":
+        _run_plot_command(plot, arguments)
         return
 
     run_parser = {

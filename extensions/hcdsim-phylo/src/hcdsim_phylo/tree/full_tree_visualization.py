@@ -20,7 +20,7 @@ from ..config.simulation import (
     FullTreeLabelMode,
 )
 from .clone_tree import TreeNode, validate_tree
-from .visualization import _fallback_font_families, _style_literal_text
+from .visualization import _fallback_font_families, _pdf_label, _style_literal_text
 
 _NORMAL_COLOR = "#707070"
 _SKELETON_COLOR = "#404040"
@@ -90,10 +90,14 @@ def _validated_founders(root: TreeNode) -> list[TreeNode]:
 
 
 def _clone_colors(founders: list[TreeNode], normal_id: int) -> dict[int, str]:
+    return _clone_colors_for_ids([node.id for node in founders], normal_id)
+
+
+def _clone_colors_for_ids(clone_ids: list[int], normal_id: int) -> dict[int, str]:
     tab20 = color_sequences["tab20"]
     indigo = to_hex(color_sequences["tab20b"][0])
     palette = (*_BASE_COLORS, indigo, *(to_hex(tab20[index]) for index in _EXTRA_COLOR_INDICES))
-    tumor_ids = sorted(node.id for node in founders if node.id != normal_id)
+    tumor_ids = sorted(clone_id for clone_id in clone_ids if clone_id != normal_id)
     return {
         normal_id: _NORMAL_COLOR,
         **{clone_id: palette[index % len(palette)] for index, clone_id in enumerate(tumor_ids)},
@@ -222,7 +226,7 @@ def _draw_labels(
     }
     for node in nodes:
         offset, ha, va, size, columns, zorder = styles[node.node_type]
-        lines = _wrapped_lines(node.name, columns)
+        lines = _wrapped_lines(_pdf_label(node.name), columns)
         artist = ax.annotate(
             "\n".join(lines), positions[node.id], xytext=offset, textcoords="offset points",
             ha=ha, va=va, fontsize=size, color="#222222", annotation_clip=False, zorder=zorder,
@@ -238,7 +242,7 @@ def _legend_columns(
     columns: list[_LegendColumn] = [[]]
     row = 0
     for founder in founders:
-        lines = _wrapped_lines(f"[{founder.id}] {founder.name}", characters)
+        lines = _wrapped_lines(f"[{founder.id}] {_pdf_label(founder.name)}", characters)
         if row and row + min(len(lines), rows) > rows:
             columns.append([])
             row = 0

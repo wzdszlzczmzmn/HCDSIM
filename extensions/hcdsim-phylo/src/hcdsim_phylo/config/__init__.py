@@ -12,6 +12,7 @@ from .simulation import (
     GenomeInitializationConfig,
     SimulationConfig,
 )
+from .visualization import CellCNAPlotConfig
 
 __all__ = [
     "BaseConfig",
@@ -19,6 +20,7 @@ __all__ = [
     "CNASimulationConfig",
     "CNAStateConfig",
     "CellCNAEventConfig",
+    "CellCNAPlotConfig",
     "CellTreeConfig",
     "CellTreeSimulationConfig",
     "CloneCNASimulationConfig",

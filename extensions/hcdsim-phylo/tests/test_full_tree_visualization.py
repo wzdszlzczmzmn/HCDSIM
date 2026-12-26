@@ -191,6 +191,31 @@ def test_pdf_artists_labels_legends_and_read_only_inputs(lineage, mode, tmp_path
     assert path.read_bytes() == saved
 
 
+@pytest.mark.parametrize("mode", ["all", "clone", "none"])
+@pytest.mark.filterwarnings("error:Glyph .* missing from font")
+def test_full_pdf_escapes_controls_in_node_labels_and_clone_legend(lineage, mode, tmp_path, monkeypatch):
+    founder = lineage.children[1]
+    observed = founder.children[0].children[0]
+    founder.name = "é\r\nCRLF\rCR\nLF\tTAB"
+    observed.name = "leaf\x1bESC"
+    before = _snapshot(lineage)
+    savefig = drawing.PdfPages.savefig
+
+    def check_labels(pdf, figure, **kwargs):
+        escaped_founder = r"é\r\nCRLF\rCR\nLF\tTAB"
+        labels = {item.get_text().replace("\n", "") for item in figure.axes[0].texts}
+        assert (escaped_founder in labels) == (mode != "none")
+        assert (r"leaf\x1bESC" in labels) == (mode == "all")
+        assert any(item.get_text().replace("\n", "") == f"[17] {escaped_founder}" for item in figure.texts)
+        return savefig(pdf, figure, **kwargs)
+
+    monkeypatch.setattr(drawing.PdfPages, "savefig", check_labels)
+    path = tmp_path / "controls.pdf"
+    drawing.draw_full_tree_to_pdf(lineage, path, label_mode=mode)
+    assert _page_count(path) == 1
+    assert _snapshot(lineage) == before
+
+
 def test_clone_legend_wraps_and_paginates_every_entry(tmp_path, monkeypatch):
     root = _many_clones(140)
     long_name = "Long-name " * 20 + "é = O'Brien"

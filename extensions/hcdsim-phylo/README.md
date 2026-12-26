@@ -431,3 +431,57 @@ hcdsim-phylo simulate --ref-genome $reference --chromosomes toyA toyB `
     --snp-ratio 0.02 --random-seed 42 --no-mirror-retry --outdir $run
 python tests/cna_simulation_replay.py $run
 ```
+
+## Plot observed-cell CNA profiles
+
+Generate heatmaps from an existing `simulate` output directory. The default
+writes both PNGs and `cell_heatmap_order.csv` under `visualization/` in the
+input directory.
+
+```powershell
+hcdsim-phylo plot-cell-cna --input-dir output/simulation
+hcdsim-phylo plot-cell-cna --input-dir output/simulation --chromosomes chr1 chr2 --format pdf --outdir output/chr1_chr2
+hcdsim-phylo plot-cell-cna --input-dir output/simulation --mode total --cell-order matrix --outdir output/matrix_order
+```
+
+The plots are `cell_total_cn_heatmap` and `cell_haplotype_cn_heatmap`. The
+second places maternal CN above paternal CN with the same cells, bins, and
+haplotype color scale. `--mode` accepts `total`, `haplotype`, or `both`.
+`--format` accepts `png` or `pdf`, with raster heatmap panels in PDF. Use
+`--dpi`, `--fig-width`, and `--fig-height` for export size. Defaults are
+300 DPI, 18 inches wide, and an automatic figure height. Existing output
+files are protected and separate output directories can hold multiple views.
+The order CSV records the displayed zero-based row index and the original
+cell name, node ID, clone ID, and clone name.
+
+Both order modes group rows by true clone in clone-tree breadth-first order.
+By default `--cell-order tree` uses depth-first leaf order within each clone's
+local cell tree. `--cell-order matrix` keeps original matrix column order
+within each clone. Both use simulation truth for clone membership. No clone
+assignment or tree inference is performed.
+
+Required files are `config.json`, `profile/cell_cna_profile.csv`,
+`genome/bins.csv`, `tree/clone_nodes.csv`, and `tree/observed_cells.csv`.
+Tree order also requires `tree/full_tree_nodes.csv` and
+`tree/full_tree.newick`. The original reference FASTA and other truth files
+are optional for plotting. The command validates all matrix rows even for a
+chromosome subset.
+
+```python
+from hcdsim_phylo.cell_cna_visualization import plot_cell_cna
+from hcdsim_phylo.config import CellCNAPlotConfig
+
+result = plot_cell_cna(CellCNAPlotConfig(
+    input_dir="output/simulation",
+    outdir="output/chr1_chr2",
+    chromosomes=["chr1", "chr2"],
+))
+print(result.total_heatmap, result.order_file)
+```
+
+Total CN = 2 and haplotype CN = 1 are neutral. Losses use blue and gains
+use red. The discrete colors are fixed across datasets, including WGD
+lineages. Legal values above 10 share a labeled high-CN color. All selected
+bins retain their original genomic order and data values. A whole-genome
+image may have fewer pixels than bins and can hide short segments. Select
+chromosomes or increase the export resolution to inspect local detail.

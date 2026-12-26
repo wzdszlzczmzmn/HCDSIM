@@ -49,3 +49,26 @@ def test_pdf_contains_all_labels_and_releases_figure_on_error(tmp_path, monkeypa
     assert captured["fonts"]["克隆"] == [*captured["fonts"]["normal"], "Microsoft YaHei"]
     assert captured["figure"].axes == []
     pdf.rename(tmp_path / "released.pdf")
+
+
+@pytest.mark.filterwarnings("error:Glyph .* missing from font")
+def test_clone_pdf_escapes_name_controls_and_preserves_count_break(tmp_path, monkeypatch):
+    name = "é\r\nCRLF\rCR\nLF\tTAB\x1bESC\x7fDEL\x85NEL"
+    root = load_tree_from_newick(f"('{name}',ordinary)normal;")
+    savefig = Figure.savefig
+
+    def check_labels(figure, *args, **kwargs):
+        assert {item.get_text() for item in figure.axes[0].texts} == {
+            r"é\r\nCRLF\rCR\nLF\tTAB\x1bESC\x7fDEL\x85NEL" + "\n(0 cells)",
+            "normal\n(0 cells)",
+            "ordinary\n(0 cells)",
+        }
+        return savefig(figure, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", check_labels)
+    pdf = tmp_path / "controls.pdf"
+    visualization.draw_tree_to_pdf(root, pdf)
+
+    contents = pdf.read_bytes()
+    assert contents.startswith(b"%PDF-") and contents.rstrip().endswith(b"%%EOF")
+    assert root.children[0].name == name
